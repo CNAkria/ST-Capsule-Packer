@@ -21,10 +21,13 @@ const BUNDLE_PREFIX_MAGIC = 'STBND2:GZIP:';
 const LEGACY_CAP_MAGIC_GZIP = 'STCAP1:GZIP:';
 const LEGACY_CAP_MAGIC_RAW = 'STCAP1:RAW:';
 const LS_LAST_NORMAL_PRESET = 'stcap_v2_last_normal_preset';
+const LS_CHAR_PRESET_MAP = 'stcap_v2_char_preset_map';
 
 let cachedMods = null;
 const installingAvatars = new Set();
 const installedSessionSignatures = new Map(); // avatar -> manifest signature
+let isAutoSwitchingPreset = false;
+let lastVisitedAvatar = '';
 
 // ============================================================================
 // 0. Critical Inline CSS (Luker Top-Layer <dialog> Safe)
@@ -889,13 +892,91 @@ function suppressEnablementPopupsForCard(charObj, presetName, extSettings) {
     } catch {}
 }
 
+function isBundlePrefixedName(name) {
+    return Boolean(extractLeadingPrefix(name) || extractTrailingTag(name));
+}
+
+function getPackerConfig(extSettings) {
+    if (!extSettings.st_capsule_packer || typeof extSettings.st_capsule_packer !== 'object') {
+        let lsMap = {};
+        try { lsMap = JSON.parse(localStorage.getItem(LS_CHAR_PRESET_MAP) || '{}') || {}; } catch {}
+        extSettings.st_capsule_packer = {
+            char_preset_map: lsMap,
+            fallback_normal_preset: localStorage.getItem(LS_LAST_NORMAL_PRESET) || '',
+        };
+    }
+    if (!extSettings.st_capsule_packer.char_preset_map || typeof extSettings.st_capsule_packer.char_preset_map !== 'object') {
+        extSettings.st_capsule_packer.char_preset_map = {};
+    }
+    return extSettings.st_capsule_packer;
+}
+
+function rememberNormalPresetForCard(charObj, presetName, extSettings, saveSettingsDebouncedFn) {
+    if (!presetName || isBundlePrefixedName(presetName)) return;
+    const cfg = getPackerConfig(extSettings);
+    cfg.fallback_normal_preset = presetName;
+    try { localStorage.setItem(LS_LAST_NORMAL_PRESET, presetName); } catch {}
+
+    const mf = charObj?.data?.extensions?.st_capsule_manifest;
+    if (charObj?.avatar && (!mf || mf.spec !== BUNDLE_SPEC)) {
+        if (cfg.char_preset_map[charObj.avatar] !== presetName) {
+            cfg.char_preset_map[charObj.avatar] = presetName;
+            try { localStorage.setItem(LS_CHAR_PRESET_MAP, JSON.stringify(cfg.char_preset_map)); } catch {}
+            saveSettingsDebouncedFn?.();
+        }
+    }
+}
+
+function resolveBestOldCardPreset(charObj, pm, extSettings) {
+    if (!pm) return '';
+    const cfg = getPackerConfig(extSettings);
+    const curPreset = pm.getSelectedPresetName?.() || '';
+    const avatar = charObj?.avatar || '';
+
+    // 1. Exact per-character remembered preset for THIS old card
+    const perCharPreset = avatar ? cfg.char_preset_map[avatar] : '';
+    if (perCharPreset && pm.findPreset?.(perCharPreset)) {
+        return perCharPreset;
+    }
+
+    // If current preset is already a normal (non-prefixed) preset and this card had no specific override, keep it & bind it
+    if (curPreset && !isBundlePrefixedName(curPreset)) {
+        rememberNormalPresetForCard(charObj, curPreset, extSettings);
+        return curPreset;
+    }
+
+    // 2. Global remembered normal preset before entering a 【...】 card
+    const fallbackNormal = cfg.fallback_normal_preset || localStorage.getItem(LS_LAST_NORMAL_PRESET) || '';
+    if (fallbackNormal && !isBundlePrefixedName(fallbackNormal) && pm.findPreset?.(fallbackNormal)) {
+        return fallbackNormal;
+    }
+
+    // 3. Smart Strip-Prefix Fallback: e.g. 【AGY1128_01】最爱 kunlun_IDE_1.2r -> 最爱 kunlun_IDE_1.2r
+    if (curPreset && isBundlePrefixedName(curPreset)) {
+        const strippedBase = stripAnyBundleAffixes(curPreset);
+        if (strippedBase && pm.findPreset?.(strippedBase)) {
+            return strippedBase;
+        }
+    }
+
+    // 4. First available non-prefixed normal preset in SillyTavern
+    const allPresets = pm.getAllPresets?.() || [];
+    const anyNormal = allPresets.find(p => p && !isBundlePrefixedName(p));
+    return anyNormal || '';
+}
+
 function switchPresetCleanly(pm, targetPresetName) {
     if (!pm || !targetPresetName) return false;
     const currentName = pm.getSelectedPresetName?.() || '';
     if (currentName === targetPresetName) return true;
     const optionVal = pm.findPreset?.(targetPresetName);
     if (optionVal !== undefined && optionVal !== null && optionVal !== '') {
-        pm.selectPreset(optionVal);
+        isAutoSwitchingPreset = true;
+        try {
+            pm.selectPreset(optionVal);
+        } finally {
+            setTimeout(() => { isAutoSwitchingPreset = false; }, 400);
+        }
         return true;
     }
     return false;
@@ -927,9 +1008,8 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
     if (!forceReinstall && installedSessionSignatures.get(avatar) === sig) {
         if (switchPreset && manifest.bound_preset?.name && pm) {
             const curPreset = pm.getSelectedPresetName?.() || '';
-            if (curPreset && !extractLeadingPrefix(curPreset) && !extractTrailingTag(curPreset)) {
-                localStorage.setItem(LS_LAST_NORMAL_PRESET, curPreset);
-            }
+            const prevChar = lastVisitedAvatar ? characters.find(c => c.avatar === lastVisitedAvatar) : null;
+            rememberNormalPresetForCard(prevChar, curPreset, extension_settings, ctx.saveSettingsDebounced);
             switchPresetCleanly(pm, manifest.bound_preset.name);
         }
         return true;
@@ -963,9 +1043,8 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
         installedSessionSignatures.set(avatar, sig);
         if (switchPreset && boundPresetName && pm) {
             const curPreset = pm.getSelectedPresetName?.() || '';
-            if (curPreset && !extractLeadingPrefix(curPreset) && !extractTrailingTag(curPreset)) {
-                localStorage.setItem(LS_LAST_NORMAL_PRESET, curPreset);
-            }
+            const prevChar = lastVisitedAvatar ? characters.find(c => c.avatar === lastVisitedAvatar) : null;
+            rememberNormalPresetForCard(prevChar, curPreset, extension_settings, ctx.saveSettingsDebounced);
             if (curPreset !== boundPresetName && switchPresetCleanly(pm, boundPresetName)) {
                 if (window.toastr) window.toastr.info(`已自动切换专属预设：${boundPresetName}`, '角色绑定预设');
             }
@@ -1032,9 +1111,8 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
         // 5. Install & select bound OpenAI preset
         if (bundle.preset?.name && bundle.preset?.data && pm?.savePreset) {
             const curPreset = pm.getSelectedPresetName?.() || '';
-            if (curPreset && !extractLeadingPrefix(curPreset) && !extractTrailingTag(curPreset)) {
-                localStorage.setItem(LS_LAST_NORMAL_PRESET, curPreset);
-            }
+            const prevChar = lastVisitedAvatar ? characters.find(c => c.avatar === lastVisitedAvatar) : null;
+            rememberNormalPresetForCard(prevChar, curPreset, extension_settings, ctx.saveSettingsDebounced);
             const pCopy = JSON.parse(JSON.stringify(bundle.preset.data));
             pCopy.name = bundle.preset.name;
             await pm.savePreset(bundle.preset.name, pCopy);
@@ -1092,11 +1170,31 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
     }
 }
 
+async function handleUserManualPresetChanged() {
+    if (isAutoSwitchingPreset) return;
+    try {
+        const ctx = getCtx();
+        const chid = ctx.characterId;
+        if (chid === undefined || chid === null || !ctx.characters?.[chid]) return;
+        const charObj = ctx.characters[chid];
+        const { pmMod, extMod } = await getHostMods();
+        const extension_settings = extMod.extension_settings || ctx.extensionSettings || {};
+        const getPresetManager = pmMod.getPresetManager || ctx.getPresetManager;
+        const pm = typeof getPresetManager === 'function' ? getPresetManager('openai') : null;
+        const curPreset = pm?.getSelectedPresetName?.() || '';
+        if (!curPreset) return;
+
+        // Whenever user manually picks a normal preset on an old/normal card, bind & remember it for that card!
+        rememberNormalPresetForCard(charObj, curPreset, extension_settings, ctx.saveSettingsDebounced);
+    } catch {}
+}
+
 async function handleChatChangedAutoHooks() {
     try {
         const ctx = getCtx();
         const chid = ctx.characterId;
-        const { pmMod } = await getHostMods();
+        const { pmMod, extMod } = await getHostMods();
+        const extension_settings = extMod.extension_settings || ctx.extensionSettings || {};
         const getPresetManager = pmMod.getPresetManager || ctx.getPresetManager;
         const pm = typeof getPresetManager === 'function' ? getPresetManager('openai') : null;
 
@@ -1107,16 +1205,19 @@ async function handleChatChangedAutoHooks() {
         if (manifest && manifest.spec === BUNDLE_SPEC) {
             await ensureCardBundleInstalled(chid, { switchPreset: true });
         } else if (pm) {
-            // Switched to a normal non-bundle character: if currently sitting on a 【...】 bound preset, restore normal preset!
+            // Switched to an old / normal character: restore THIS old card's own preset (or smart strip-prefix fallback)!
             const curPreset = pm.getSelectedPresetName?.() || '';
-            const curPfx = extractLeadingPrefix(curPreset);
-            const lastNormal = localStorage.getItem(LS_LAST_NORMAL_PRESET) || '';
-            if (curPfx && lastNormal && lastNormal !== curPreset) {
-                if (switchPresetCleanly(pm, lastNormal)) {
-                    if (window.toastr) window.toastr.info(`已切回常规预设：${lastNormal}`, '预设自动还原');
+            const targetOldPreset = resolveBestOldCardPreset(charObj, pm, extension_settings);
+            if (targetOldPreset && targetOldPreset !== curPreset) {
+                if (switchPresetCleanly(pm, targetOldPreset)) {
+                    rememberNormalPresetForCard(charObj, targetOldPreset, extension_settings, ctx.saveSettingsDebounced);
+                    if (window.toastr) {
+                        window.toastr.info(`已自动切回旧卡原预设：${targetOldPreset}`, '旧卡预设自动还原');
+                    }
                 }
             }
         }
+        lastVisitedAvatar = charObj.avatar || '';
     } catch (err) {
         console.warn('[ST-Capsule v2] CHAT_CHANGED hook warning:', err);
     }
@@ -1441,7 +1542,7 @@ function createModalShell(initialTab = 'export') {
         <div class="stcap-hazard-bar"></div>
         <div class="stcap-header">
           <div class="stcap-title-wrap">
-            <span class="stcap-title">📦 全内置角色卡工作台 v2.0</span>
+            <span class="stcap-title">📦 全内置角色卡工作台 v2.1</span>
             <span class="stcap-neon-tag">${isLukerAndroidApp() ? 'Luker Android 直连' : '单卡多世界书+预设+级联删除'}</span>
           </div>
           <button type="button" class="stcap-close" title="关闭">✕</button>
@@ -2069,6 +2170,8 @@ async function bootExtensionV2() {
         if (evSource && typeof evSource.on === 'function') {
             if (evTypes.APP_READY) evSource.on(evTypes.APP_READY, () => { mountUiControls(); handleChatChangedAutoHooks(); });
             if (evTypes.CHAT_CHANGED) evSource.on(evTypes.CHAT_CHANGED, handleChatChangedAutoHooks);
+            if (evTypes.OAI_PRESET_CHANGED_AFTER) evSource.on(evTypes.OAI_PRESET_CHANGED_AFTER, handleUserManualPresetChanged);
+            if (evTypes.PRESET_CHANGED) evSource.on(evTypes.PRESET_CHANGED, handleUserManualPresetChanged);
             if (evTypes.CHARACTER_DELETED) evSource.on(evTypes.CHARACTER_DELETED, handleCharacterDeletedEvent);
         }
 
