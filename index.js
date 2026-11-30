@@ -341,8 +341,42 @@ function ensureCriticalStyles() {
 // ============================================================================
 // 1. Prefix Normalization & Stripping Utilities
 // ============================================================================
+const LUKER_REPO_MAX_BYTES = 128;
+const LUKER_SAFE_CARD_NAME_BYTES = 80; // 80B + 28B Luker timestamp + 12B " - Branch #1" = 120B <= 128B
+const LUKER_SAFE_CHAT_ID_BYTES = 96;   // 96B + 12B " - Branch #1" / 16B " - Checkpoint #1" <= 128B
 const FRONT_PREFIX_RE = /^(?:【[^】]{1,32}】|\[[^\]]{1,32}\])\s*/;
 const TAIL_SUFFIX_RE = /\s*(?:【[^】]{1,32}】|\[AGY[^\]]*\]|\[ST[^\]]*\])$/i;
+const UTF8_ENCODER = new TextEncoder();
+
+function utf8ByteLength(str) {
+    return UTF8_ENCODER.encode(String(str ?? '')).length;
+}
+
+function splitGraphemes(str) {
+    const s = String(str ?? '');
+    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+        const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+        return Array.from(seg.segment(s), x => x.segment);
+    }
+    return Array.from(s);
+}
+
+function truncateUtf8ByGrapheme(str, maxBytes) {
+    if (maxBytes <= 0) return '';
+    if (utf8ByteLength(str) <= maxBytes) return String(str ?? '');
+    let out = '';
+    for (const g of splitGraphemes(str)) {
+        if (utf8ByteLength(out + g) > maxBytes) break;
+        out += g;
+    }
+    return out.trim();
+}
+
+function stripEmojiModifiers(str) {
+    return String(str ?? '')
+        .replace(/[\u{1F3FB}-\u{1F3FF}]/gu, '')
+        .replace(/\u200D[\u2640\u2642]\uFE0F?/gu, '');
+}
 
 function stripAnyBundleAffixes(rawName) {
     return String(rawName || '')
@@ -357,7 +391,7 @@ function normalizeFrontPrefix(rawPrefix) {
     if ((trimmed.startsWith('【') && trimmed.endsWith('】')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
         return trimmed;
     }
-    return `【${trimmed.replace(/[【】\[\]<>:"/\\|?*]/g, '')}】`;
+    return `[${trimmed.replace(/[【】\[\]<>:"/\\|?*]/g, '')}]`;
 }
 
 function applyFrontPrefix(prefix, rawName) {
@@ -366,14 +400,64 @@ function applyFrontPrefix(prefix, rawName) {
     return `${cleanPfx}${base}`;
 }
 
-function makeFreshPrefix(tag = 'ST') {
+function fitPrefixedNameToByteBudget(prefix, rawName, maxBytes, { compactEmoji = false } = {}) {
+    const cleanPfx = normalizeFrontPrefix(prefix);
+    const rawBase = stripAnyBundleAffixes(rawName) || 'Unnamed';
+    const rawCandidate = `${cleanPfx}${rawBase}`;
+    if (utf8ByteLength(rawCandidate) <= maxBytes) {
+        return { name: rawCandidate, adjusted: false, origBytes: utf8ByteLength(rawCandidate), finalBytes: utf8ByteLength(rawCandidate) };
+    }
+
+    let base = compactEmoji ? stripEmojiModifiers(rawBase).trim() || rawBase : rawBase;
+    const pfxBytes = utf8ByteLength(cleanPfx);
+    if (pfxBytes >= maxBytes) {
+        const cut = truncateUtf8ByGrapheme(rawCandidate, maxBytes) || 'Card';
+        return { name: cut, adjusted: true, origBytes: utf8ByteLength(rawCandidate), finalBytes: utf8ByteLength(cut) };
+    }
+    const maxBaseBytes = Math.max(1, maxBytes - pfxBytes);
+    if (utf8ByteLength(base) > maxBaseBytes) {
+        base = truncateUtf8ByGrapheme(base, maxBaseBytes) || 'Card';
+    }
+    const finalName = `${cleanPfx}${base}`;
+    return {
+        name: finalName,
+        adjusted: finalName !== rawCandidate,
+        origBytes: utf8ByteLength(rawCandidate),
+        finalBytes: utf8ByteLength(finalName),
+    };
+}
+
+function shortenChatIdForLuker(rawId, prefix, usedSet, maxBytes = LUKER_SAFE_CHAT_ID_BYTES) {
+    const orig = String(rawId || '').replace(/\.jsonl$/i, '').trim() || 'chat';
+    if (utf8ByteLength(orig) <= maxBytes && !usedSet.has(orig)) {
+        usedSet.add(orig);
+        return orig;
+    }
+    const cleanPfx = normalizeFrontPrefix(prefix);
+    const baseNoPfx = stripEmojiModifiers(stripAnyBundleAffixes(orig)).trim() || 'chat';
+    for (let idx = 0; idx < 1000; idx++) {
+        const suffix = idx === 0 ? '' : `_${idx + 1}`;
+        const budget = Math.max(4, maxBytes - utf8ByteLength(cleanPfx) - utf8ByteLength(suffix));
+        const clipped = truncateUtf8ByGrapheme(baseNoPfx, budget) || 'chat';
+        const candidate = `${cleanPfx}${clipped}${suffix}`;
+        if (utf8ByteLength(candidate) <= LUKER_REPO_MAX_BYTES && !usedSet.has(candidate)) {
+            usedSet.add(candidate);
+            return candidate;
+        }
+    }
+    const fallback = `${cleanPfx}chat_${Date.now()}`.slice(0, 48);
+    usedSet.add(fallback);
+    return fallback;
+}
+
+function makeFreshPrefix(tag = 'S') {
     const d = new Date();
     const mm = String(d.getMonth() + 1).padStart(2, '0');
     const dd = String(d.getDate()).padStart(2, '0');
     const hh = String(d.getHours()).padStart(2, '0');
     const mi = String(d.getMinutes()).padStart(2, '0');
     const ss = String(d.getSeconds()).padStart(2, '0');
-    return `【${tag}${mm}${dd}_${hh}${mi}${ss}】`;
+    return `[${tag}${mm}${dd}_${hh}${mi}${ss}]`;
 }
 
 function extractLeadingPrefix(name) {
@@ -1123,23 +1207,33 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
         }
 
         // 6. Optional chats inside bundle (only if bundle explicitly carries chats)
+        let restoredChatCount = 0;
         if (Array.isArray(bundle.chats) && bundle.chats.length > 0) {
             let existingChatIds = new Set();
             try {
                 const existResp = await apiPost('/api/characters/chats', { avatar_url: avatar, simple: true });
-                if (Array.isArray(existResp)) {
-                    existingChatIds = new Set(existResp.map(c => c.file_id || String(c.file_name || '').replace(/\.jsonl$/i, '')));
-                }
+                const existArr = Array.isArray(existResp) ? existResp : Object.values(existResp || {});
+                existingChatIds = new Set(existArr.map(c => c.file_id || String(c.file_name || '').replace(/\.jsonl$/i, '')));
             } catch {}
             for (const ch of bundle.chats) {
-                if (!ch?.file_id || !Array.isArray(ch.messages) || existingChatIds.has(ch.file_id)) continue;
-                await apiPost('/api/chats/save', {
-                    ch_name: charObj.name,
-                    file_name: ch.file_id,
-                    chat: ch.messages,
-                    avatar_url: avatar,
-                    force: true,
-                });
+                if (!ch?.file_id || !Array.isArray(ch.messages)) continue;
+                const safeFileId = utf8ByteLength(ch.file_id) <= LUKER_REPO_MAX_BYTES
+                    ? ch.file_id
+                    : shortenChatIdForLuker(ch.file_id, manifest.prefix || '[S]', existingChatIds, LUKER_SAFE_CHAT_ID_BYTES);
+                if (existingChatIds.has(safeFileId)) continue;
+                try {
+                    await apiPost('/api/chats/save', {
+                        ch_name: charObj.name,
+                        file_name: safeFileId,
+                        chat: ch.messages,
+                        avatar_url: avatar,
+                        force: true,
+                    });
+                    existingChatIds.add(safeFileId);
+                    restoredChatCount++;
+                } catch (chatErr) {
+                    console.warn(`[ST-Capsule v2] Failed to restore chat ${safeFileId}:`, chatErr);
+                }
             }
         }
 
@@ -1155,8 +1249,11 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
 
         installedSessionSignatures.set(avatar, sig);
         if (window.toastr) {
+            const chatNote = restoredChatCount > 0
+                ? `，并恢复 ${restoredChatCount} 段聊天记录（请在「管理聊天文件」切换）`
+                : '';
             window.toastr.success(
-                `已自动挂接 ${expectedAllBooks.length} 本 ${manifest.prefix || ''} 世界书并激活专属预设`,
+                `已自动挂接 ${expectedAllBooks.length} 本 ${manifest.prefix || ''} 世界书并激活专属预设${chatNote}`,
                 '单卡全内置部署完成',
             );
         }
@@ -1489,14 +1586,17 @@ async function inspectCurrentCharacterForExport() {
 
     let chatFiles = [];
     try {
-        const rawChats = await apiPost('/api/characters/chats', { avatar_url: avatar, simple: true });
-        if (Array.isArray(rawChats)) {
-            chatFiles = rawChats.map(c => {
-                const fileName = c.file_name || c.file_id || '';
-                const fileId = String(fileName).replace(/\.jsonl$/i, '');
-                return { fileName, fileId, messageCount: c.chat_items ?? c.mes_count ?? '?' };
-            }).filter(c => c.fileId);
+        let rawChats = await apiPost('/api/characters/chats', { avatar_url: avatar });
+        let chatArr = Array.isArray(rawChats) ? rawChats : Object.values(rawChats || {});
+        if (!chatArr.length) {
+            rawChats = await apiPost('/api/characters/chats', { avatar_url: avatar, simple: true });
+            chatArr = Array.isArray(rawChats) ? rawChats : Object.values(rawChats || {});
         }
+        chatFiles = chatArr.map(c => {
+            const fileName = c.file_name || c.file_id || '';
+            const fileId = String(fileName).replace(/\.jsonl$/i, '');
+            return { fileName, fileId, messageCount: c.chat_items ?? c.mes_count ?? '?' };
+        }).filter(c => c.fileId);
     } catch {}
 
     const getPresetManager = pmMod.getPresetManager || ctx.getPresetManager;
@@ -1542,7 +1642,7 @@ function createModalShell(initialTab = 'export') {
         <div class="stcap-hazard-bar"></div>
         <div class="stcap-header">
           <div class="stcap-title-wrap">
-            <span class="stcap-title">📦 全内置角色卡工作台 v2.1</span>
+            <span class="stcap-title">📦 全内置角色卡工作台 v2.2</span>
             <span class="stcap-neon-tag">${isLukerAndroidApp() ? 'Luker Android 直连' : '单卡多世界书+预设+级联删除'}</span>
           </div>
           <button type="button" class="stcap-close" title="关闭">✕</button>
@@ -1602,7 +1702,8 @@ export async function openCapsuleModal(initialTab = 'export') {
             return;
         }
 
-        const defaultPfx = makeFreshPrefix('ST');
+        const defaultPfx = makeFreshPrefix('S');
+        const initialCardFit = fitPrefixedNameToByteBudget(defaultPfx, info.cleanBaseName, LUKER_SAFE_CARD_NAME_BYTES, { compactEmoji: true });
         const avatarSrc = `/characters/${encodeURIComponent(info.avatar)}`;
 
         bodyEl.innerHTML = `
@@ -1618,12 +1719,12 @@ export async function openCapsuleModal(initialTab = 'export') {
 
           <div class="stcap-section" style="border-color:rgba(74,222,128,0.4);background:rgba(74,222,128,0.06);">
             <div class="stcap-section-head">
-              <span class="stcap-section-title">🏷️ 统一最前端唯一前缀（自动加在角色卡、全部世界书和预设最前面，删卡时一并全删）</span>
+              <span class="stcap-section-title">🏷️ 统一最前端唯一前缀（自动预留 Luker 128B 分叉字节空间，删卡时一并全删）</span>
               <button type="button" class="stcap-mini-btn" id="stcap-regen-pfx">🎲 刷新唯一前缀</button>
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
               <input type="text" class="stcap-search" id="stcap-export-pfx" value="${escapeHtml(defaultPfx)}" style="max-width:240px;font-weight:700;color:#4ade80;" />
-              <span style="font-size:12px;color:#cbd5e1;" id="stcap-pfx-preview">导出卡名预览：<b>${escapeHtml(applyFrontPrefix(defaultPfx, info.cleanBaseName))}</b></span>
+              <span style="font-size:12px;color:#cbd5e1;" id="stcap-pfx-preview">导出卡名预览：<b>${escapeHtml(initialCardFit.name)}</b> <span style="color:${initialCardFit.adjusted ? '#facc15' : '#86efac'};">(${initialCardFit.finalBytes}/${LUKER_SAFE_CARD_NAME_BYTES}B${initialCardFit.adjusted ? ' · 已自动精简以兼容分叉' : ' · 分叉安全'})</span></span>
             </div>
           </div>
 
@@ -1700,11 +1801,12 @@ export async function openCapsuleModal(initialTab = 'export') {
         const pfxPreview = bodyEl.querySelector('#stcap-pfx-preview');
         const refreshPfxPreview = () => {
             const p = normalizeFrontPrefix(pfxInput.value);
-            pfxPreview.innerHTML = `导出卡名预览：<b>${escapeHtml(applyFrontPrefix(p, info.cleanBaseName))}</b>`;
+            const fit = fitPrefixedNameToByteBudget(p, info.cleanBaseName, LUKER_SAFE_CARD_NAME_BYTES, { compactEmoji: true });
+            pfxPreview.innerHTML = `导出卡名预览：<b>${escapeHtml(fit.name)}</b> <span style="color:${fit.adjusted ? '#facc15' : '#86efac'};">(${fit.finalBytes}/${LUKER_SAFE_CARD_NAME_BYTES}B${fit.adjusted ? ' · 已自动精简以兼容分叉' : ' · 分叉安全'})</span>`;
         };
         pfxInput.addEventListener('input', refreshPfxPreview);
         bodyEl.querySelector('#stcap-regen-pfx')?.addEventListener('click', () => {
-            pfxInput.value = makeFreshPrefix('ST');
+            pfxInput.value = makeFreshPrefix('S');
             refreshPfxPreview();
         });
 
@@ -1740,14 +1842,20 @@ export async function openCapsuleModal(initialTab = 'export') {
             btns.forEach(b => { b.disabled = true; });
             try {
                 const prefix = normalizeFrontPrefix(pfxInput.value);
-                const finalCardName = applyFrontPrefix(prefix, info.cleanBaseName);
+                const cardNameFit = fitPrefixedNameToByteBudget(prefix, info.cleanBaseName, LUKER_SAFE_CARD_NAME_BYTES, { compactEmoji: true });
+                const finalCardName = cardNameFit.name;
                 const selectedOrigWbs = [...bodyEl.querySelectorAll('.stcap-wb-cb:checked')].map(c => c.value);
 
                 statusEl.textContent = `正在读取 ${selectedOrigWbs.length} 本世界书...`;
                 const bundledBooks = [];
+                const usedBookNames = new Set();
                 for (let i = 0; i < selectedOrigWbs.length; i++) {
                     const origWbName = selectedOrigWbs[i];
-                    const prefixedWbName = applyFrontPrefix(prefix, origWbName);
+                    let prefixedWbName = fitPrefixedNameToByteBudget(prefix, origWbName, LUKER_REPO_MAX_BYTES).name;
+                    if (usedBookNames.has(prefixedWbName)) {
+                        prefixedWbName = fitPrefixedNameToByteBudget(prefix, `${stripAnyBundleAffixes(origWbName)}_${i + 1}`, LUKER_REPO_MAX_BYTES).name;
+                    }
+                    usedBookNames.add(prefixedWbName);
                     const wbData = await apiPost('/api/worldinfo/get', { name: origWbName });
                     const wbCopy = JSON.parse(JSON.stringify(wbData || { entries: {} }));
                     wbCopy.name = prefixedWbName;
@@ -1764,20 +1872,52 @@ export async function openCapsuleModal(initialTab = 'export') {
                     if (origPresetName && info.pm) {
                         const rawP = info.pm.getCompletionPresetByName?.(origPresetName) || info.pm.getPresetSettings?.(origPresetName);
                         if (rawP) {
-                            const prefixedPresetName = applyFrontPrefix(prefix, origPresetName);
+                            const prefixedPresetName = fitPrefixedNameToByteBudget(prefix, origPresetName, LUKER_REPO_MAX_BYTES).name;
                             const pCopy = JSON.parse(JSON.stringify(rawP));
                             pCopy.name = prefixedPresetName;
+                            if (Array.isArray(pCopy?.extensions?.regex_scripts)) {
+                                pCopy.extensions.regex_scripts = pCopy.extensions.regex_scripts.map(rx => ({
+                                    ...rx,
+                                    scriptName: applyFrontPrefix(prefix, rx.scriptName || 'Regex'),
+                                }));
+                            }
                             bundledPreset = { api_id: 'openai', name: prefixedPresetName, data: pCopy };
                         }
                     }
                 }
 
                 const selectedChatIds = [...bodyEl.querySelectorAll('.stcap-chat-cb:checked')].map(c => c.value);
-                const bundledChats = [];
+                const rawBundledChats = [];
+                const usedChatIds = new Set();
+                const chatIdMap = new Map();
                 for (const cid of selectedChatIds) {
                     const msgs = await apiPost('/api/chats/get', { ch_name: info.charObj.name, file_name: cid, avatar_url: info.avatar });
-                    if (Array.isArray(msgs)) bundledChats.push({ file_id: cid, messages: msgs });
+                    if (Array.isArray(msgs)) {
+                        const safeCid = shortenChatIdForLuker(cid, prefix, usedChatIds, LUKER_SAFE_CHAT_ID_BYTES);
+                        chatIdMap.set(cid, safeCid);
+                        rawBundledChats.push({ file_id: safeCid, messages: msgs });
+                    }
                 }
+                const bundledChats = rawBundledChats.map(ch => ({
+                    file_id: ch.file_id,
+                    messages: ch.messages.map((m, mi) => {
+                        if (!m || typeof m !== 'object') return m;
+                        if (mi === 0 && m.chat_metadata?.main_chat && chatIdMap.has(m.chat_metadata.main_chat)) {
+                            return { ...m, chat_metadata: { ...m.chat_metadata, main_chat: chatIdMap.get(m.chat_metadata.main_chat) } };
+                        }
+                        if (mi > 0 && m.extra && (Array.isArray(m.extra.branches) || m.extra.bookmark_link)) {
+                            const nextExtra = { ...m.extra };
+                            if (Array.isArray(nextExtra.branches)) {
+                                nextExtra.branches = nextExtra.branches.map(b => chatIdMap.get(b) ?? b);
+                            }
+                            if (nextExtra.bookmark_link && chatIdMap.has(nextExtra.bookmark_link)) {
+                                nextExtra.bookmark_link = chatIdMap.get(nextExtra.bookmark_link);
+                            }
+                            return { ...m, extra: nextExtra };
+                        }
+                        return m;
+                    }),
+                }));
 
                 // Fetch clean avatar image
                 const ctx = getCtx();
@@ -1797,8 +1937,9 @@ export async function openCapsuleModal(initialTab = 'export') {
 
                 // Build V2 Card with embedded manifest + compressed bundle + TavernHelper fallback
                 const cardCopy = JSON.parse(JSON.stringify(info.charObj));
-                delete cardCopy.chat;
-                delete cardCopy.create_date;
+                for (const runtimeKey of ['chat', 'create_date', 'avatar', 'json_data', 'date_added', 'chat_size', 'date_last_chat', 'data_size']) {
+                    delete cardCopy[runtimeKey];
+                }
                 cardCopy.name = finalCardName;
                 cardCopy.spec = 'chara_card_v2';
                 cardCopy.spec_version = '2.0';
