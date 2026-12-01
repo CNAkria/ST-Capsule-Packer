@@ -1,10 +1,10 @@
 // ============================================================================
-// ST-Capsule-Packer v2.0.0 — All-in-One Card Native Multi-Worldbook & Preset
+// ST-Capsule-Packer v2.2.1 — All-in-One Card Native Multi-Worldbook & Preset
 // - Embeds multi-worldbooks (1 primary + N extraBooks), bound OpenAI preset,
 //   and scoped regexes directly inside a SINGLE Character Card (.charx / .png)
 //   via card.data.extensions.st_capsule_manifest + st_capsule_bundle
-// - Mandatory front prefix (e.g. 【AGY1128_01】) on card, all worldbooks, and
-//   bound preset to guarantee zero collisions across versions
+// - Mandatory front prefix (e.g. [S1201_155000]) with Luker 128-byte UTF-8
+//   branch-safe budget checks across card, worldbooks, preset, and chats
 // - Auto-unpacks & binds all worldbooks (calling updateWorldInfoList + exact
 //   strip-.png charLore key) when imported even via SillyTavern's NATIVE
 //   "Import Character" button
@@ -344,7 +344,9 @@ function ensureCriticalStyles() {
 const LUKER_REPO_MAX_BYTES = 128;
 const LUKER_SAFE_CARD_NAME_BYTES = 80; // 80B + 28B Luker timestamp + 12B " - Branch #1" = 120B <= 128B
 const LUKER_SAFE_CHAT_ID_BYTES = 96;   // 96B + 12B " - Branch #1" / 16B " - Checkpoint #1" <= 128B
+const MAX_FRONT_PREFIX_BYTES = 40;
 const FRONT_PREFIX_RE = /^(?:【[^】]{1,32}】|\[[^\]]{1,32}\])\s*/;
+const STACKED_BATCH_PREFIX_RE = /^(?:【(?:AGY|ST|S\d|A\d|初版)[^】]{0,30}】|\[(?:AGY|ST|S\d|A\d)[^\]]{0,30}\])\s*/i;
 const TAIL_SUFFIX_RE = /\s*(?:【[^】]{1,32}】|\[AGY[^\]]*\]|\[ST[^\]]*\])$/i;
 const UTF8_ENCODER = new TextEncoder();
 
@@ -379,19 +381,36 @@ function stripEmojiModifiers(str) {
 }
 
 function stripAnyBundleAffixes(rawName) {
-    return String(rawName || '')
+    let cur = String(rawName || '')
         .replace(FRONT_PREFIX_RE, '')
         .replace(TAIL_SUFFIX_RE, '')
         .trim();
+    for (let i = 0; i < 4 && STACKED_BATCH_PREFIX_RE.test(cur); i++) {
+        cur = cur.replace(STACKED_BATCH_PREFIX_RE, '').trim();
+    }
+    return cur;
 }
 
 function normalizeFrontPrefix(rawPrefix) {
     const trimmed = String(rawPrefix || '').trim();
     if (!trimmed) return makeFreshPrefix();
-    if ((trimmed.startsWith('【') && trimmed.endsWith('】')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-        return trimmed;
+    let open = '[';
+    let close = ']';
+    let inner = trimmed;
+    if (trimmed.startsWith('【') && trimmed.endsWith('】')) {
+        open = '【';
+        close = '】';
+        inner = trimmed.slice(1, -1);
+    } else if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+        inner = trimmed.slice(1, -1);
     }
-    return `[${trimmed.replace(/[【】\[\]<>:"/\\|?*]/g, '')}]`;
+    inner = inner.replace(/[【】\[\]<>:"/\\|?*\x00-\x1f]/g, '').trim();
+    if (!inner) return makeFreshPrefix();
+    const maxInnerBytes = Math.max(4, MAX_FRONT_PREFIX_BYTES - utf8ByteLength(open) - utf8ByteLength(close));
+    if (utf8ByteLength(inner) > maxInnerBytes) {
+        inner = truncateUtf8ByGrapheme(inner, maxInnerBytes) || 'S';
+    }
+    return `${open}${inner}${close}`;
 }
 
 function applyFrontPrefix(prefix, rawName) {
@@ -427,9 +446,45 @@ function fitPrefixedNameToByteBudget(prefix, rawName, maxBytes, { compactEmoji =
     };
 }
 
+function allocateUniquePrefixedName(prefix, rawName, maxBytes, usedSet, { compactEmoji = false } = {}) {
+    const initial = fitPrefixedNameToByteBudget(prefix, rawName, maxBytes, { compactEmoji });
+    if (!usedSet.has(initial.name) && initial.finalBytes <= maxBytes) {
+        usedSet.add(initial.name);
+        return initial;
+    }
+    for (let idx = 2; idx <= 1000; idx++) {
+        const suffix = `_${idx}`;
+        const suffixBytes = utf8ByteLength(suffix);
+        const stemBudget = Math.max(2, maxBytes - suffixBytes);
+        let stem = fitPrefixedNameToByteBudget(prefix, rawName, stemBudget, { compactEmoji }).name;
+        if (utf8ByteLength(stem) > stemBudget) {
+            stem = truncateUtf8ByGrapheme(stem, stemBudget) || 'Item';
+        }
+        const candidate = `${stem}${suffix}`;
+        if (utf8ByteLength(candidate) <= maxBytes && !usedSet.has(candidate)) {
+            usedSet.add(candidate);
+            return {
+                name: candidate,
+                adjusted: true,
+                origBytes: initial.origBytes,
+                finalBytes: utf8ByteLength(candidate),
+            };
+        }
+    }
+    const fallback = truncateUtf8ByGrapheme(`${normalizeFrontPrefix(prefix)}item_${Date.now()}`, maxBytes) || `item_${Date.now()}`;
+    usedSet.add(fallback);
+    return {
+        name: fallback,
+        adjusted: true,
+        origBytes: initial.origBytes,
+        finalBytes: utf8ByteLength(fallback),
+    };
+}
+
 function shortenChatIdForLuker(rawId, prefix, usedSet, maxBytes = LUKER_SAFE_CHAT_ID_BYTES) {
     const orig = String(rawId || '').replace(/\.jsonl$/i, '').trim() || 'chat';
-    if (utf8ByteLength(orig) <= maxBytes && !usedSet.has(orig)) {
+    const effectiveMax = Math.min(maxBytes, LUKER_REPO_MAX_BYTES);
+    if (utf8ByteLength(orig) <= effectiveMax && !usedSet.has(orig)) {
         usedSet.add(orig);
         return orig;
     }
@@ -437,17 +492,58 @@ function shortenChatIdForLuker(rawId, prefix, usedSet, maxBytes = LUKER_SAFE_CHA
     const baseNoPfx = stripEmojiModifiers(stripAnyBundleAffixes(orig)).trim() || 'chat';
     for (let idx = 0; idx < 1000; idx++) {
         const suffix = idx === 0 ? '' : `_${idx + 1}`;
-        const budget = Math.max(4, maxBytes - utf8ByteLength(cleanPfx) - utf8ByteLength(suffix));
+        const budget = Math.max(1, effectiveMax - utf8ByteLength(cleanPfx) - utf8ByteLength(suffix));
         const clipped = truncateUtf8ByGrapheme(baseNoPfx, budget) || 'chat';
-        const candidate = `${cleanPfx}${clipped}${suffix}`;
+        let candidate = `${cleanPfx}${clipped}${suffix}`;
+        if (utf8ByteLength(candidate) > LUKER_REPO_MAX_BYTES) {
+            const stemCap = Math.max(1, LUKER_REPO_MAX_BYTES - utf8ByteLength(suffix));
+            candidate = `${truncateUtf8ByGrapheme(`${cleanPfx}${clipped}`, stemCap)}${suffix}`;
+        }
         if (utf8ByteLength(candidate) <= LUKER_REPO_MAX_BYTES && !usedSet.has(candidate)) {
             usedSet.add(candidate);
             return candidate;
         }
     }
-    const fallback = `${cleanPfx}chat_${Date.now()}`.slice(0, 48);
+    const fallback = truncateUtf8ByGrapheme(`${cleanPfx}chat_${Date.now()}`, effectiveMax) || `chat_${Date.now()}`;
     usedSet.add(fallback);
     return fallback;
+}
+
+function remapChatReferences(messages, chatIdMap) {
+    if (!Array.isArray(messages) || !(chatIdMap instanceof Map) || chatIdMap.size === 0) {
+        return messages;
+    }
+    return messages.map((m, mi) => {
+        if (!m || typeof m !== 'object') return m;
+        if (mi === 0 && m.chat_metadata?.main_chat && chatIdMap.has(m.chat_metadata.main_chat)) {
+            return {
+                ...m,
+                chat_metadata: {
+                    ...m.chat_metadata,
+                    main_chat: chatIdMap.get(m.chat_metadata.main_chat),
+                },
+            };
+        }
+        if (mi > 0 && m.extra && (Array.isArray(m.extra.branches) || m.extra.bookmark_link)) {
+            const nextExtra = { ...m.extra };
+            let changed = false;
+            if (Array.isArray(nextExtra.branches)) {
+                nextExtra.branches = nextExtra.branches.map(b => {
+                    if (chatIdMap.has(b)) {
+                        changed = true;
+                        return chatIdMap.get(b);
+                    }
+                    return b;
+                });
+            }
+            if (nextExtra.bookmark_link && chatIdMap.has(nextExtra.bookmark_link)) {
+                nextExtra.bookmark_link = chatIdMap.get(nextExtra.bookmark_link);
+                changed = true;
+            }
+            return changed ? { ...m, extra: nextExtra } : m;
+        }
+        return m;
+    });
 }
 
 function makeFreshPrefix(tag = 'S') {
@@ -824,14 +920,24 @@ function buildEmbeddedTavernHelperBootstrapScript(prefix) {
     const hasPreset = !manifest.bound_preset?.name || Boolean(pm?.findPreset?.(manifest.bound_preset.name));
     if (missingBooks.length === 0 && hasPreset) return;
 
-    const b64 = encoded.slice('${BUNDLE_PREFIX_MAGIC}'.length);
-    const bin = atob(b64);
-    const u8 = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-    const ds = new DecompressionStream('gzip');
-    const w = ds.writable.getWriter();
-    w.write(u8); w.close();
-    const bundle = JSON.parse(new TextDecoder('utf-8').decode(await new Response(ds.readable).arrayBuffer()));
+    let bundle;
+    if (encoded.startsWith('${BUNDLE_PREFIX_MAGIC}')) {
+      const b64 = encoded.slice('${BUNDLE_PREFIX_MAGIC}'.length);
+      const bin = atob(b64);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      const ds = new DecompressionStream('gzip');
+      const w = ds.writable.getWriter();
+      w.write(u8); w.close();
+      bundle = JSON.parse(new TextDecoder('utf-8').decode(await new Response(ds.readable).arrayBuffer()));
+    } else if (encoded.startsWith('STBND2:RAW:')) {
+      const bin = atob(encoded.slice('STBND2:RAW:'.length));
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      bundle = JSON.parse(new TextDecoder('utf-8').decode(u8));
+    } else {
+      return;
+    }
 
     for (const wb of (bundle.worldbooks || [])) {
       if (!wb?.name || !wb?.data) continue;
@@ -853,6 +959,27 @@ function buildEmbeddedTavernHelperBootstrapScript(prefix) {
       const extra = manifest.extra_worldbooks || [];
       if (idx >= 0) ctx.worldInfo.charLore[idx].extraBooks = extra;
       else if (extra.length) ctx.worldInfo.charLore.push({ name: charKey, extraBooks: extra });
+    }
+    if (Array.isArray(bundle.chats) && bundle.chats.length > 0) {
+      try {
+        const cr = await hostWin.fetch('/api/characters/chats', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ avatar_url: charObj.avatar, simple: true }),
+        });
+        const ca = cr.ok ? await cr.json() : [];
+        const existIds = new Set((Array.isArray(ca) ? ca : Object.values(ca || {})).map(c => c.file_id || String(c.file_name || '').replace(/\\.jsonl$/i, '')));
+        for (const ch of bundle.chats) {
+          const fid = String(ch?.file_id || '').replace(/\\.jsonl$/i, '').trim();
+          if (!fid || !Array.isArray(ch.messages) || existIds.has(fid)) continue;
+          await hostWin.fetch('/api/chats/save', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ ch_name: charObj.name, file_name: fid, chat: ch.messages, avatar_url: charObj.avatar, force: true }),
+          });
+          existIds.add(fid);
+        }
+      } catch {}
     }
     await ctx.saveSettings?.();
     if (hostWin.toastr) hostWin.toastr.success('已自动部署角色内置世界书与预设，刷新页面即可完全生效');
@@ -901,23 +1028,30 @@ async function getHostMods() {
     return cachedMods;
 }
 
-async function apiPost(url, bodyObj) {
+async function apiPost(url, bodyObj, { timeoutMs = 0 } = {}) {
     const ctx = getCtx();
     const headers = ctx.getRequestHeaders
         ? ctx.getRequestHeaders()
         : (cachedMods?.scriptMod?.getRequestHeaders ? cachedMods.scriptMod.getRequestHeaders() : { 'Content-Type': 'application/json' });
-    const resp = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(bodyObj ?? {}),
-    });
-    if (!resp.ok) {
-        const errText = await resp.text().catch(() => '');
-        throw new Error(`HTTP ${resp.status} (${url}): ${errText}`);
+    const controller = (timeoutMs > 0 && typeof AbortController === 'function') ? new AbortController() : null;
+    const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+        const resp = await fetch(url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(bodyObj ?? {}),
+            ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (!resp.ok) {
+            const errText = await resp.text().catch(() => '');
+            throw new Error(`HTTP ${resp.status} (${url}): ${errText}`);
+        }
+        const ct = resp.headers.get('content-type') || '';
+        if (ct.includes('application/json')) return await resp.json();
+        return await resp.text();
+    } finally {
+        if (timerId !== null) clearTimeout(timerId);
     }
-    const ct = resp.headers.get('content-type') || '';
-    if (ct.includes('application/json')) return await resp.json();
-    return await resp.text();
 }
 
 function escapeHtml(str) {
@@ -991,6 +1125,9 @@ function getPackerConfig(extSettings) {
     }
     if (!extSettings.st_capsule_packer.char_preset_map || typeof extSettings.st_capsule_packer.char_preset_map !== 'object') {
         extSettings.st_capsule_packer.char_preset_map = {};
+    }
+    if (!extSettings.st_capsule_packer.unpacked_chat_bundles || typeof extSettings.st_capsule_packer.unpacked_chat_bundles !== 'object') {
+        extSettings.st_capsule_packer.unpacked_chat_bundles = {};
     }
     return extSettings.st_capsule_packer;
 }
@@ -1081,7 +1218,7 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
 
     const { wiMod, extMod, pmMod, scriptMod } = await getHostMods();
     const extension_settings = extMod.extension_settings || ctx.extensionSettings || {};
-    const world_info = wiMod.world_info || {};
+    const world_info = wiMod.world_info || ctx.worldInfo || {};
     const getPresetManager = pmMod.getPresetManager || ctx.getPresetManager;
     const pm = typeof getPresetManager === 'function' ? getPresetManager('openai') : null;
 
@@ -1120,10 +1257,12 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
 
     const boundPresetName = manifest.bound_preset?.name || '';
     const hasBoundPreset = !boundPresetName || Boolean(pm?.findPreset?.(boundPresetName));
+    const packerCfg = getPackerConfig(extension_settings);
+    const chatsComplete = !manifest.has_chats || packerCfg.unpacked_chat_bundles[avatar] === sig;
 
     suppressEnablementPopupsForCard(charObj, boundPresetName, extension_settings);
 
-    if (!forceReinstall && missingBooks.length === 0 && bindingComplete && hasBoundPreset) {
+    if (!forceReinstall && missingBooks.length === 0 && bindingComplete && hasBoundPreset && chatsComplete) {
         installedSessionSignatures.set(avatar, sig);
         if (switchPreset && boundPresetName && pm) {
             const curPreset = pm.getSelectedPresetName?.() || '';
@@ -1208,32 +1347,58 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
 
         // 6. Optional chats inside bundle (only if bundle explicitly carries chats)
         let restoredChatCount = 0;
+        let chatRestoreErrors = 0;
         if (Array.isArray(bundle.chats) && bundle.chats.length > 0) {
-            let existingChatIds = new Set();
+            let existingServerChatIds = new Set();
             try {
                 const existResp = await apiPost('/api/characters/chats', { avatar_url: avatar, simple: true });
                 const existArr = Array.isArray(existResp) ? existResp : Object.values(existResp || {});
-                existingChatIds = new Set(existArr.map(c => c.file_id || String(c.file_name || '').replace(/\.jsonl$/i, '')));
+                existingServerChatIds = new Set(existArr.map(c => c.file_id || String(c.file_name || '').replace(/\.jsonl$/i, '')));
             } catch {}
+
+            // Allocate deterministic safe file_ids in a separate batch set so existingServerChatIds
+            // is never mutated before checking whether the chat already exists on the server.
+            const batchAllocatedIds = new Set();
+            const importChatIdMap = new Map();
+            const preparedChats = [];
             for (const ch of bundle.chats) {
                 if (!ch?.file_id || !Array.isArray(ch.messages)) continue;
-                const safeFileId = utf8ByteLength(ch.file_id) <= LUKER_REPO_MAX_BYTES
-                    ? ch.file_id
-                    : shortenChatIdForLuker(ch.file_id, manifest.prefix || '[S]', existingChatIds, LUKER_SAFE_CHAT_ID_BYTES);
-                if (existingChatIds.has(safeFileId)) continue;
+                const origId = String(ch.file_id).replace(/\.jsonl$/i, '').trim();
+                if (!origId) continue;
+                let safeFileId;
+                if (utf8ByteLength(origId) <= LUKER_REPO_MAX_BYTES && !batchAllocatedIds.has(origId)) {
+                    safeFileId = origId;
+                    batchAllocatedIds.add(origId);
+                } else {
+                    safeFileId = shortenChatIdForLuker(origId, manifest.prefix || '[S]', batchAllocatedIds, LUKER_SAFE_CHAT_ID_BYTES);
+                }
+                importChatIdMap.set(ch.file_id, safeFileId);
+                importChatIdMap.set(origId, safeFileId);
+                preparedChats.push({ origId, safeFileId, messages: ch.messages });
+            }
+
+            for (const item of preparedChats) {
+                if (existingServerChatIds.has(item.safeFileId) || existingServerChatIds.has(item.origId)) {
+                    continue;
+                }
+                const remappedMessages = remapChatReferences(item.messages, importChatIdMap);
                 try {
                     await apiPost('/api/chats/save', {
                         ch_name: charObj.name,
-                        file_name: safeFileId,
-                        chat: ch.messages,
+                        file_name: item.safeFileId,
+                        chat: remappedMessages,
                         avatar_url: avatar,
                         force: true,
                     });
-                    existingChatIds.add(safeFileId);
+                    existingServerChatIds.add(item.safeFileId);
                     restoredChatCount++;
                 } catch (chatErr) {
-                    console.warn(`[ST-Capsule v2] Failed to restore chat ${safeFileId}:`, chatErr);
+                    chatRestoreErrors++;
+                    console.warn(`[ST-Capsule v2] Failed to restore chat ${item.safeFileId}:`, chatErr);
                 }
+            }
+            if (chatRestoreErrors === 0) {
+                packerCfg.unpacked_chat_bundles[avatar] = sig;
             }
         }
 
@@ -1323,7 +1488,7 @@ async function handleChatChangedAutoHooks() {
 async function deleteBundleAssetsByPrefixOrManifest({ prefix, worldbookNames = [], presetName = '', deletedAvatar = '' }) {
     const ctx = getCtx();
     const { wiMod, pmMod, scriptMod, extMod } = await getHostMods();
-    const world_info = wiMod.world_info || {};
+    const world_info = wiMod.world_info || ctx.worldInfo || {};
     const extension_settings = extMod.extension_settings || ctx.extensionSettings || {};
     const getPresetManager = pmMod.getPresetManager || ctx.getPresetManager;
     const pm = typeof getPresetManager === 'function' ? getPresetManager('openai') : null;
@@ -1438,6 +1603,9 @@ async function deleteBundleAssetsByPrefixOrManifest({ prefix, worldbookNames = [
 
     if (deletedAvatar) {
         installedSessionSignatures.delete(deletedAvatar);
+        const packerCfg = getPackerConfig(extension_settings);
+        delete packerCfg.unpacked_chat_bundles[deletedAvatar];
+        delete packerCfg.char_preset_map[deletedAvatar];
     }
 
     if (typeof scriptMod.saveSettings === 'function') {
@@ -1559,7 +1727,7 @@ async function inspectCurrentCharacterForExport() {
     const avatar = charObj.avatar;
     const charKey = getCharKeyWithoutExt(avatar);
 
-    const world_info = wiMod.world_info || {};
+    const world_info = wiMod.world_info || ctx.worldInfo || {};
     const selected_world_info = wiMod.selected_world_info || world_info.globalSelect || [];
     let allWorldNames = Array.isArray(wiMod.world_names) && wiMod.world_names.length ? [...wiMod.world_names] : [];
     if (!allWorldNames.length) {
@@ -1582,15 +1750,24 @@ async function inspectCurrentCharacterForExport() {
         isExtra: extraWbs.includes(name),
         isGlobal: selected_world_info.includes(name),
         defaultChecked: boundSet.has(name),
-    })).sort((a, b) => (Number(b.defaultChecked) - Number(a.defaultChecked)) || a.name.localeCompare(b.name, 'zh-CN'));
+    })).sort((a, b) =>
+        (Number(b.isPrimary) - Number(a.isPrimary)) ||
+        (Number(b.defaultChecked) - Number(a.defaultChecked)) ||
+        a.name.localeCompare(b.name, 'zh-CN')
+    );
 
     let chatFiles = [];
     try {
-        let rawChats = await apiPost('/api/characters/chats', { avatar_url: avatar });
-        let chatArr = Array.isArray(rawChats) ? rawChats : Object.values(rawChats || {});
-        if (!chatArr.length) {
-            rawChats = await apiPost('/api/characters/chats', { avatar_url: avatar, simple: true });
+        let chatArr = [];
+        try {
+            const rawChats = await apiPost('/api/characters/chats', { avatar_url: avatar }, { timeoutMs: 2500 });
             chatArr = Array.isArray(rawChats) ? rawChats : Object.values(rawChats || {});
+        } catch {
+            chatArr = [];
+        }
+        if (!chatArr.length) {
+            const rawSimple = await apiPost('/api/characters/chats', { avatar_url: avatar, simple: true });
+            chatArr = Array.isArray(rawSimple) ? rawSimple : Object.values(rawSimple || {});
         }
         chatFiles = chatArr.map(c => {
             const fileName = c.file_name || c.file_id || '';
@@ -1616,6 +1793,7 @@ async function inspectCurrentCharacterForExport() {
         charKey,
         rawName: charObj.name || charKey || 'Character',
         cleanBaseName: stripAnyBundleAffixes(charObj.name || charKey || 'Character'),
+        primaryWb,
         worldbookOptions,
         boundCount: boundSet.size,
         chatFiles,
@@ -1642,7 +1820,7 @@ function createModalShell(initialTab = 'export') {
         <div class="stcap-hazard-bar"></div>
         <div class="stcap-header">
           <div class="stcap-title-wrap">
-            <span class="stcap-title">📦 全内置角色卡工作台 v2.2</span>
+            <span class="stcap-title">📦 全内置角色卡工作台 v2.2.1</span>
             <span class="stcap-neon-tag">${isLukerAndroidApp() ? 'Luker Android 直连' : '单卡多世界书+预设+级联删除'}</span>
           </div>
           <button type="button" class="stcap-close" title="关闭">✕</button>
@@ -1845,23 +2023,23 @@ export async function openCapsuleModal(initialTab = 'export') {
                 const cardNameFit = fitPrefixedNameToByteBudget(prefix, info.cleanBaseName, LUKER_SAFE_CARD_NAME_BYTES, { compactEmoji: true });
                 const finalCardName = cardNameFit.name;
                 const selectedOrigWbs = [...bodyEl.querySelectorAll('.stcap-wb-cb:checked')].map(c => c.value);
+                const hasExplicitPrimary = Boolean(info.primaryWb && selectedOrigWbs.includes(info.primaryWb));
+                if (hasExplicitPrimary) {
+                    selectedOrigWbs.sort((a, b) => Number(b === info.primaryWb) - Number(a === info.primaryWb));
+                }
 
                 statusEl.textContent = `正在读取 ${selectedOrigWbs.length} 本世界书...`;
                 const bundledBooks = [];
                 const usedBookNames = new Set();
                 for (let i = 0; i < selectedOrigWbs.length; i++) {
                     const origWbName = selectedOrigWbs[i];
-                    let prefixedWbName = fitPrefixedNameToByteBudget(prefix, origWbName, LUKER_REPO_MAX_BYTES).name;
-                    if (usedBookNames.has(prefixedWbName)) {
-                        prefixedWbName = fitPrefixedNameToByteBudget(prefix, `${stripAnyBundleAffixes(origWbName)}_${i + 1}`, LUKER_REPO_MAX_BYTES).name;
-                    }
-                    usedBookNames.add(prefixedWbName);
+                    const prefixedWbName = allocateUniquePrefixedName(prefix, origWbName, LUKER_REPO_MAX_BYTES, usedBookNames).name;
                     const wbData = await apiPost('/api/worldinfo/get', { name: origWbName });
                     const wbCopy = JSON.parse(JSON.stringify(wbData || { entries: {} }));
                     wbCopy.name = prefixedWbName;
                     bundledBooks.push({
                         name: prefixedWbName,
-                        is_primary: i === 0,
+                        is_primary: hasExplicitPrimary ? (origWbName === info.primaryWb) : (i === 0),
                         data: wbCopy,
                     });
                 }
@@ -1900,23 +2078,7 @@ export async function openCapsuleModal(initialTab = 'export') {
                 }
                 const bundledChats = rawBundledChats.map(ch => ({
                     file_id: ch.file_id,
-                    messages: ch.messages.map((m, mi) => {
-                        if (!m || typeof m !== 'object') return m;
-                        if (mi === 0 && m.chat_metadata?.main_chat && chatIdMap.has(m.chat_metadata.main_chat)) {
-                            return { ...m, chat_metadata: { ...m.chat_metadata, main_chat: chatIdMap.get(m.chat_metadata.main_chat) } };
-                        }
-                        if (mi > 0 && m.extra && (Array.isArray(m.extra.branches) || m.extra.bookmark_link)) {
-                            const nextExtra = { ...m.extra };
-                            if (Array.isArray(nextExtra.branches)) {
-                                nextExtra.branches = nextExtra.branches.map(b => chatIdMap.get(b) ?? b);
-                            }
-                            if (nextExtra.bookmark_link && chatIdMap.has(nextExtra.bookmark_link)) {
-                                nextExtra.bookmark_link = chatIdMap.get(nextExtra.bookmark_link);
-                            }
-                            return { ...m, extra: nextExtra };
-                        }
-                        return m;
-                    }),
+                    messages: remapChatReferences(ch.messages, chatIdMap),
                 }));
 
                 // Fetch clean avatar image
@@ -1947,11 +2109,16 @@ export async function openCapsuleModal(initialTab = 'export') {
                 cardCopy.data.name = finalCardName;
                 cardCopy.data.extensions = cardCopy.data.extensions || {};
 
-                const allWbNames = bundledBooks.map(b => b.name);
-                const primaryWbName = allWbNames[0] || '';
-                const extraWbNames = allWbNames.slice(1);
+                const primaryBookObj = bundledBooks.find(b => b.is_primary) || bundledBooks[0] || null;
+                const primaryWbName = primaryBookObj ? primaryBookObj.name : '';
+                const extraWbNames = bundledBooks.filter(b => b !== primaryBookObj).map(b => b.name);
+                const allWbNames = primaryBookObj ? [primaryWbName, ...extraWbNames] : [];
 
-                if (primaryWbName) cardCopy.data.extensions.world = primaryWbName;
+                if (primaryWbName) {
+                    cardCopy.data.extensions.world = primaryWbName;
+                } else {
+                    delete cardCopy.data.extensions.world;
+                }
                 if (bodyEl.querySelector('#stcap-inc-sregex')?.checked && info.scopedRegex.length) {
                     cardCopy.data.extensions.regex_scripts = info.scopedRegex.map(rx => ({
                         ...rx,
@@ -1961,7 +2128,7 @@ export async function openCapsuleModal(initialTab = 'export') {
 
                 cardCopy.data.extensions.st_capsule_manifest = {
                     spec: BUNDLE_SPEC,
-                    version: '2.0.0',
+                    version: '2.2.1',
                     bundle_id: prefix.replace(/[【】\[\]\s]/g, ''),
                     prefix,
                     exported_at: new Date().toISOString(),
@@ -1971,6 +2138,7 @@ export async function openCapsuleModal(initialTab = 'export') {
                     bound_preset: bundledPreset ? { api_id: 'openai', name: bundledPreset.name } : null,
                     has_chats: bundledChats.length > 0,
                     chat_count: bundledChats.length,
+                    chat_ids: bundledChats.map(c => c.file_id),
                 };
 
                 statusEl.textContent = '正在 GZIP 压缩多世界书与专属预设进单张角色卡...';
@@ -2029,7 +2197,7 @@ export async function openCapsuleModal(initialTab = 'export') {
           <div class="stcap-dropzone" id="stcap-dropzone">
             <div style="font-size:15px;font-weight:700;color:#e9d5ff;">点击选择全内置角色卡 (.charx / .png) 或旧版胶囊 (.stcapsule.json)</div>
             <div style="font-size:12px;color:#94a3b8;margin-top:6px;">
-              注：v2.0 全内置 .charx / .png 角色卡也可直接用酒馆自带的「导入角色卡」按钮导入，插件会自动解包全部世界书与专属预设。
+              注：v2.2.1 全内置 .charx / .png 角色卡也可直接用酒馆自带的「导入角色卡」按钮导入，插件会自动解包全部世界书、专属预设与可选聊天记录。
             </div>
             <input type="file" id="stcap-file-in" accept=".charx,.png,.json,application/octet-stream,image/png,application/json" style="display:none;" />
           </div>
@@ -2239,7 +2407,7 @@ function mountUiControls() {
         wrap.innerHTML = `
           <div class="inline-drawer">
             <div class="inline-drawer-toggle inline-drawer-header">
-              <b>📦 全内置角色卡打包器 v2.0 (多世界书+预设+删卡全清)</b>
+              <b>📦 全内置角色卡打包器 v2.2.1 (多世界书+预设+删卡全清)</b>
               <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content stcap-drawer-box">
@@ -2265,7 +2433,7 @@ function mountUiControls() {
         wandItem.tabIndex = 0;
         wandItem.innerHTML = `
           <div class="fa-solid fa-box-archive extensionsMenuExtensionButton"></div>
-          <span>全内置角色卡打包 / 清理 (v2.0)</span>
+          <span>全内置角色卡打包 / 清理 (v2.2.1)</span>
         `;
         wandMenu.appendChild(wandItem);
     }
