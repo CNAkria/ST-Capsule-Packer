@@ -1,13 +1,17 @@
 // ============================================================================
-// ST-Capsule-Packer v2.2.1 — All-in-One Card Native Multi-Worldbook & Preset
+// ST-Capsule-Packer v2.2.2 — All-in-One Card Native Multi-Worldbook & Preset
 // - Embeds multi-worldbooks (1 primary + N extraBooks), bound OpenAI preset,
 //   and scoped regexes directly inside a SINGLE Character Card (.charx / .png)
 //   via card.data.extensions.st_capsule_manifest + st_capsule_bundle
+// - Preserves all original TavernHelper scripts/variables on export and strips
+//   stale data.character_book to prevent primary worldbook overwrite conflicts
 // - Mandatory front prefix (e.g. [S1201_155000]) with Luker 128-byte UTF-8
 //   branch-safe budget checks across card, worldbooks, preset, and chats
-// - Auto-unpacks & binds all worldbooks (calling updateWorldInfoList + exact
-//   strip-.png charLore key) when imported even via SillyTavern's NATIVE
-//   "Import Character" button
+// - Auto-unpacks & binds all worldbooks with multi-path module fallback,
+//   unshallow support (lazyLoadCharacters & TauriTavern), immediate charLore
+//   persistence, and read-back verification
+// - Auto-converts .charx -> lossless .png on TauriTavern (or any host whose
+//   /api/characters/import rejects .charx) during plugin import
 // - Auto-switches to the card's bound preset on CHAT_CHANGED and restores the
 //   user's previous normal preset when switching to other cards
 // - Cascade-deletes ALL prefixed worldbooks and bound preset automatically on
@@ -16,15 +20,24 @@
 // ============================================================================
 
 const EXT_ID = 'st-capsule-packer';
+const EXT_VERSION = '2.2.2';
 const BUNDLE_SPEC = 'st_card_bundle_v2';
 const BUNDLE_PREFIX_MAGIC = 'STBND2:GZIP:';
 const LEGACY_CAP_MAGIC_GZIP = 'STCAP1:GZIP:';
 const LEGACY_CAP_MAGIC_RAW = 'STCAP1:RAW:';
 const LS_LAST_NORMAL_PRESET = 'stcap_v2_last_normal_preset';
 const LS_CHAR_PRESET_MAP = 'stcap_v2_char_preset_map';
+// Minimal 1x1 transparent PNG fallback when a .charx archive contains no icon
+const FALLBACK_1X1_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 
-let cachedMods = null;
+const modCache = {
+    scriptMod: null,
+    wiMod: null,
+    extMod: null,
+    pmMod: null,
+};
 const installingAvatars = new Set();
+const pendingSwitchPresetAvatars = new Set();
 const installedSessionSignatures = new Map(); // avatar -> manifest signature
 let isAutoSwitchingPreset = false;
 let lastVisitedAvatar = '';
@@ -722,7 +735,7 @@ function encodePngChunks(chunks) {
     return out;
 }
 
-function buildCleanCardPngBytes(rawPngBytes, v2CardObj) {
+function buildCleanCardPngBytes(rawPngBytes, v2CardObj, { singleChunk = false } = {}) {
     const chunks = extractPngChunks(rawPngBytes).filter(ch => {
         if (ch.name !== 'tEXt' && ch.name !== 'zTXt' && ch.name !== 'iTXt') return true;
         if (ch.name === 'tEXt') {
@@ -732,17 +745,15 @@ function buildCleanCardPngBytes(rawPngBytes, v2CardObj) {
         return false;
     });
     const v2Str = JSON.stringify(v2CardObj);
-    const v3Obj = JSON.parse(v2Str);
-    v3Obj.spec = 'chara_card_v3';
-    v3Obj.spec_version = '3.0';
-    const v3Str = JSON.stringify(v3Obj);
     const iend = chunks.findIndex(c => c.name === 'IEND');
-    chunks.splice(
-        iend >= 0 ? iend : chunks.length,
-        0,
-        makeTextChunk('chara', utf8ToBase64(v2Str)),
-        makeTextChunk('ccv3', utf8ToBase64(v3Str)),
-    );
+    const newTextChunks = [makeTextChunk('chara', utf8ToBase64(v2Str))];
+    if (!singleChunk) {
+        const v3Obj = JSON.parse(v2Str);
+        v3Obj.spec = 'chara_card_v3';
+        v3Obj.spec_version = '3.0';
+        newTextChunks.push(makeTextChunk('ccv3', utf8ToBase64(JSON.stringify(v3Obj))));
+    }
+    chunks.splice(iend >= 0 ? iend : chunks.length, 0, ...newTextChunks);
     return encodePngChunks(chunks);
 }
 
@@ -890,12 +901,141 @@ function buildCharXBytes(pureAvatarPngBytes, v2CardObj) {
     ]);
 }
 
+function normalizeZipEntryPath(p) {
+    return String(p || '').replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/^\/+/, '');
+}
+
+function findZipEntry(filesMap, targetPath) {
+    const cleanTarget = normalizeZipEntryPath(targetPath);
+    if (filesMap.has(cleanTarget)) return filesMap.get(cleanTarget);
+    const lowerTarget = cleanTarget.toLowerCase();
+    for (const [k, v] of filesMap.entries()) {
+        if (normalizeZipEntryPath(k).toLowerCase() === lowerTarget) return v;
+    }
+    return null;
+}
+
+async function convertImageBytesToPngBytes(imgBytes) {
+    if (isPngBytes(imgBytes)) {
+        return stripPngToPureImage(imgBytes);
+    }
+    if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
+        try {
+            const blob = new Blob([imgBytes]);
+            if (typeof createImageBitmap === 'function') {
+                const bmp = await createImageBitmap(blob);
+                const canvas = document.createElement('canvas');
+                canvas.width = bmp.width || 1;
+                canvas.height = bmp.height || 1;
+                const ctx2d = canvas.getContext('2d');
+                ctx2d.drawImage(bmp, 0, 0);
+                if (typeof bmp.close === 'function') bmp.close();
+                const outBlob = await new Promise((resolve, reject) => {
+                    canvas.toBlob(b => (b ? resolve(b) : reject(new Error('Canvas PNG conversion failed'))), 'image/png');
+                });
+                return stripPngToPureImage(new Uint8Array(await outBlob.arrayBuffer()));
+            }
+        } catch (err) {
+            console.warn('[ST-Capsule v2] Non-PNG icon conversion fallback:', err);
+        }
+    }
+    return base64ToUint8(FALLBACK_1X1_PNG_B64);
+}
+
+async function extractCardAndAvatarFromCharX(u8Bytes) {
+    const zf = await readFilesFromZipBytes(u8Bytes);
+    const cj = findZipEntry(zf, 'card.json');
+    if (!cj) throw new Error('CharX 内缺少 card.json');
+    const cardObj = JSON.parse(new TextDecoder('utf-8').decode(cj));
+
+    let avatarBytes = null;
+    const assets = Array.isArray(cardObj?.data?.assets) ? cardObj.data.assets : [];
+    const iconAssets = assets.filter(a => a && a.type === 'icon' && typeof a.uri === 'string');
+    const orderedIcons = [
+        ...iconAssets.filter(a => a.name === 'main'),
+        ...iconAssets.filter(a => a.name !== 'main'),
+    ];
+    for (const icon of orderedIcons) {
+        const uri = String(icon.uri || '');
+        const m = uri.match(/^embedd?ed:\/\/(.+)$/i);
+        if (m) {
+            const found = findZipEntry(zf, m[1]);
+            if (found && found.length > 0) {
+                avatarBytes = found;
+                break;
+            }
+        }
+    }
+    if (!avatarBytes) {
+        avatarBytes = findZipEntry(zf, 'assets/icon/main.png') || findZipEntry(zf, 'assets/icon/main.webp');
+    }
+    if (!avatarBytes) {
+        for (const [k, v] of zf.entries()) {
+            if (/\.(?:png|webp|jpe?g|gif)$/i.test(k) && v && v.length > 0) {
+                avatarBytes = v;
+                break;
+            }
+        }
+    }
+    return { cardObj, avatarBytes };
+}
+
+function normalizeCardForPngEmbed(cardObj) {
+    const copy = JSON.parse(JSON.stringify(cardObj || {}));
+    copy.data = copy.data || {};
+    copy.data.extensions = copy.data.extensions || {};
+    const name = copy.data.name || copy.name || 'Character';
+    copy.name = name;
+    copy.data.name = name;
+    for (const f of ['description', 'personality', 'scenario', 'first_mes', 'mes_example']) {
+        const val = copy.data[f] ?? copy[f] ?? '';
+        copy[f] = typeof val === 'string' ? val : String(val);
+        copy.data[f] = copy[f];
+    }
+    if (!('creator_notes' in copy.data)) copy.data.creator_notes = copy.creatorcomment ?? '';
+    if (!('system_prompt' in copy.data)) copy.data.system_prompt = '';
+    if (!('post_history_instructions' in copy.data)) copy.data.post_history_instructions = '';
+    if (!Array.isArray(copy.data.alternate_greetings)) copy.data.alternate_greetings = [];
+    if (!Array.isArray(copy.data.tags)) copy.data.tags = Array.isArray(copy.tags) ? copy.tags : [];
+    if (!('creator' in copy.data)) copy.data.creator = '';
+    if (!('character_version' in copy.data)) copy.data.character_version = '';
+    copy.spec = 'chara_card_v2';
+    copy.spec_version = '2.0';
+    // Prevent stale embedded character_book from colliding with st_capsule_manifest on TauriTavern/ST
+    if (copy.data.extensions?.st_capsule_manifest?.spec === BUNDLE_SPEC) {
+        delete copy.data.character_book;
+        delete copy.character_book;
+    }
+    return copy;
+}
+
+async function convertCharXFileToPngFile(charxFile, cachedBytes = null) {
+    const u8 = cachedBytes instanceof Uint8Array
+        ? cachedBytes
+        : new Uint8Array(await charxFile.arrayBuffer());
+    const { cardObj, avatarBytes } = await extractCardAndAvatarFromCharX(u8);
+    const purePngBytes = avatarBytes
+        ? await convertImageBytesToPngBytes(avatarBytes)
+        : base64ToUint8(FALLBACK_1X1_PNG_B64);
+    const v2Card = normalizeCardForPngEmbed(cardObj);
+    // Embed single `chara` chunk for in-flight import upload to halve mobile WebView RAM;
+    // TauriTavern & SillyTavern both read `chara` and re-persist both `chara` + `ccv3` on save.
+    const pngBytes = buildCleanCardPngBytes(purePngBytes, v2Card, { singleChunk: true });
+    const baseName = String(charxFile?.name || v2Card.name || 'Character').replace(/\.charx$/i, '');
+    const pngName = `${baseName || 'Character'}.png`;
+    return {
+        pngFile: new File([pngBytes], pngName, { type: 'image/png' }),
+        cardObj,
+        pngBytes,
+    };
+}
+
 // ============================================================================
 // 3. Embedded TavernHelper Fallback Script Builder (Dual-Engine Insurance)
 // ============================================================================
-function buildEmbeddedTavernHelperBootstrapScript(prefix) {
+function buildEmbeddedTavernHelperBootstrapEntry(prefix) {
     // Runs inside TavernHelper's character script iframe if enabled; silently skips if
-    // ST-Capsule-Packer v2.0 is already active in parent window, otherwise self-installs!
+    // ST-Capsule-Packer v2.0+ is already active in parent window, otherwise self-installs!
     const scriptCode = `
 (async () => {
   try {
@@ -906,19 +1046,44 @@ function buildEmbeddedTavernHelperBootstrapScript(prefix) {
     const ctx = ST.getContext();
     const chid = ctx.characterId;
     if (chid === undefined || !ctx.characters?.[chid]) return;
-    const charObj = ctx.characters[chid];
+    let charObj = ctx.characters[chid];
+    if (charObj?.shallow && typeof ctx.unshallowCharacter === 'function') {
+      try { await ctx.unshallowCharacter(chid); charObj = ctx.characters[chid]; } catch {}
+    }
     const manifest = charObj?.data?.extensions?.st_capsule_manifest;
     const encoded = charObj?.data?.extensions?.st_capsule_bundle;
     if (!manifest || !encoded || manifest.spec !== '${BUNDLE_SPEC}') return;
 
     const headers = ctx.getRequestHeaders ? ctx.getRequestHeaders() : { 'Content-Type': 'application/json' };
+    const importHostMod = async (relUrl) => {
+      try { return await import(new URL(relUrl, hostWin.location.origin).href); } catch { return null; }
+    };
+    const [wiMod, scriptMod] = await Promise.all([
+      importHostMod('/scripts/world-info.js'),
+      importHostMod('/script.js'),
+    ]);
+
     const setResp = await hostWin.fetch('/api/settings/get', { method: 'POST', headers, body: '{}' });
     const setJson = setResp.ok ? await setResp.json() : {};
     const existingWorlds = new Set(setJson.world_names || []);
     const missingBooks = (manifest.all_worldbooks || []).filter(n => !existingWorlds.has(n));
     const pm = typeof ctx.getPresetManager === 'function' ? ctx.getPresetManager('openai') : null;
     const hasPreset = !manifest.bound_preset?.name || Boolean(pm?.findPreset?.(manifest.bound_preset.name));
-    if (missingBooks.length === 0 && hasPreset) return;
+
+    const charKey = String(charObj.avatar || '').replace(/\\.[^/.]+$/, '');
+    const expectedExtra = Array.isArray(manifest.extra_worldbooks) ? [...new Set(manifest.extra_worldbooks.filter(Boolean))] : [];
+    const liveWi = wiMod?.world_info || null;
+    let parsedServerSettings = null;
+    if (!liveWi && typeof setJson.settings === 'string') {
+      try { parsedServerSettings = JSON.parse(setJson.settings); } catch {}
+    }
+    const existingCharLore = (liveWi?.charLore || parsedServerSettings?.world_info_settings?.world_info?.charLore || parsedServerSettings?.world_info?.charLore || []);
+    const curLoreEntry = existingCharLore.find(e => e.name === charKey);
+    const curExtraSet = new Set(curLoreEntry?.extraBooks || []);
+    const bindingComplete = expectedExtra.every(b => curExtraSet.has(b)) &&
+      (!manifest.primary_worldbook || charObj?.data?.extensions?.world === manifest.primary_worldbook);
+
+    if (missingBooks.length === 0 && hasPreset && bindingComplete) return;
 
     let bundle;
     if (encoded.startsWith('${BUNDLE_PREFIX_MAGIC}')) {
@@ -940,26 +1105,90 @@ function buildEmbeddedTavernHelperBootstrapScript(prefix) {
     }
 
     for (const wb of (bundle.worldbooks || [])) {
-      if (!wb?.name || !wb?.data) continue;
-      await hostWin.fetch('/api/worldinfo/edit', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ name: wb.name, data: wb.data }),
-      });
+      if (!wb?.name || !wb?.data || existingWorlds.has(wb.name)) continue;
+      try {
+        const payload = JSON.parse(JSON.stringify(wb.data));
+        if (!payload.entries || typeof payload.entries !== 'object') payload.entries = {};
+        payload.name = wb.name;
+        await hostWin.fetch('/api/worldinfo/edit', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ name: wb.name, data: payload }),
+        });
+      } catch (e) {
+        console.warn('[ST-Capsule-Bootstrap] Worldbook write warning:', wb.name, e);
+      }
     }
+
+    if (typeof wiMod?.updateWorldInfoList === 'function') {
+      try { await wiMod.updateWorldInfoList(); } catch {}
+    } else if (typeof ctx.updateWorldInfoList === 'function') {
+      try { await ctx.updateWorldInfoList(); } catch {}
+    }
+
+    if (manifest.primary_worldbook && charObj?.data?.extensions?.world !== manifest.primary_worldbook) {
+      charObj.data = charObj.data || {};
+      charObj.data.extensions = charObj.data.extensions || {};
+      charObj.data.extensions.world = manifest.primary_worldbook;
+      try {
+        await hostWin.fetch('/api/characters/merge-attributes', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ avatar: charObj.avatar, data: { extensions: { world: manifest.primary_worldbook } } }),
+        });
+      } catch {}
+    }
+
+    if (expectedExtra.length > 0 && charKey) {
+      if (liveWi) {
+        if (typeof wiMod.charSetAuxWorlds === 'function' && ctx.menuType !== 'create') {
+          try { wiMod.charSetAuxWorlds(charKey, expectedExtra); } catch {}
+        }
+        liveWi.charLore = Array.isArray(liveWi.charLore) ? liveWi.charLore : [];
+        const staleIdx = liveWi.charLore.findIndex(e => e.name === charObj.avatar);
+        if (staleIdx >= 0 && charObj.avatar !== charKey) liveWi.charLore.splice(staleIdx, 1);
+        const idx = liveWi.charLore.findIndex(e => e.name === charKey);
+        if (idx >= 0) liveWi.charLore[idx].extraBooks = expectedExtra;
+        else liveWi.charLore.push({ name: charKey, extraBooks: expectedExtra });
+        if (typeof scriptMod?.saveSettings === 'function') {
+          await scriptMod.saveSettings();
+        } else {
+          ctx.saveSettingsDebounced?.();
+        }
+      } else {
+        try {
+          const freshResp = await hostWin.fetch('/api/settings/get', { method: 'POST', headers, body: '{}' });
+          const freshJson = freshResp.ok ? await freshResp.json() : {};
+          if (typeof freshJson.settings === 'string') {
+            const sObj = JSON.parse(freshJson.settings);
+            const wiBox = sObj.world_info_settings ? sObj.world_info_settings : (sObj.world_info ? sObj : (sObj.world_info_settings = {}));
+            wiBox.world_info = wiBox.world_info || {};
+            const cl = Array.isArray(wiBox.world_info.charLore) ? wiBox.world_info.charLore : [];
+            const filtered = cl.filter(e => e.name !== charObj.avatar && e.name !== charKey);
+            filtered.push({ name: charKey, extraBooks: expectedExtra });
+            wiBox.world_info.charLore = filtered;
+            await hostWin.fetch('/api/settings/save', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(sObj),
+            });
+          }
+        } catch (e) {
+          console.warn('[ST-Capsule-Bootstrap] Direct settings save warning:', e);
+        }
+      }
+    }
+
     if (bundle.preset?.name && bundle.preset?.data && pm?.savePreset) {
-      await pm.savePreset(bundle.preset.name, bundle.preset.data);
-      const pv = pm.findPreset(bundle.preset.name);
-      if (pv !== undefined && pv !== null) pm.selectPreset(pv);
+      try {
+        await pm.savePreset(bundle.preset.name, bundle.preset.data);
+        const pv = pm.findPreset(bundle.preset.name);
+        if (pv !== undefined && pv !== null) pm.selectPreset(pv);
+      } catch (e) {
+        console.warn('[ST-Capsule-Bootstrap] Preset install warning:', e);
+      }
     }
-    const charKey = String(charObj.avatar || '').replace(/\\.[^/.]+$/, '');
-    if (ctx.worldInfo) {
-      ctx.worldInfo.charLore = ctx.worldInfo.charLore || [];
-      const idx = ctx.worldInfo.charLore.findIndex(e => e.name === charKey);
-      const extra = manifest.extra_worldbooks || [];
-      if (idx >= 0) ctx.worldInfo.charLore[idx].extraBooks = extra;
-      else if (extra.length) ctx.worldInfo.charLore.push({ name: charKey, extraBooks: extra });
-    }
+
     if (Array.isArray(bundle.chats) && bundle.chats.length > 0) {
       try {
         const cr = await hostWin.fetch('/api/characters/chats', {
@@ -981,8 +1210,13 @@ function buildEmbeddedTavernHelperBootstrapScript(prefix) {
         }
       } catch {}
     }
-    await ctx.saveSettings?.();
-    if (hostWin.toastr) hostWin.toastr.success('已自动部署角色内置世界书与预设，刷新页面即可完全生效');
+
+    if (typeof wiMod?.setWorldInfoButtonClass === 'function') {
+      try { wiMod.setWorldInfoButtonClass(chid); } catch {}
+    }
+    if (hostWin.toastr) {
+      hostWin.toastr.success(\`已自动部署角色内置世界书（1 主 + \${expectedExtra.length} 附加）与预设，若未即时显示请刷新页面\`);
+    }
   } catch (e) {
     console.warn('[ST-Capsule-Bootstrap]', e);
   }
@@ -990,18 +1224,47 @@ function buildEmbeddedTavernHelperBootstrapScript(prefix) {
 `.trim();
 
     return {
-        scripts: [
-            {
-                type: 'script',
-                enabled: true,
-                id: 'stcap_v2_self_installer',
-                name: `${prefix}单卡内置世界书与预设自动部署器`,
-                info: '当未安装 ST-Capsule-Packer v2.0 时，由酒馆助手自动解包安装本卡内置的全部世界书与专属预设。',
-                button: { enabled: false, buttons: [] },
-                data: {},
-                content: scriptCode,
-            },
-        ],
+        type: 'script',
+        enabled: true,
+        id: 'stcap_v2_self_installer',
+        name: `${prefix}单卡内置世界书与预设自动部署器`,
+        info: '当未安装 ST-Capsule-Packer v2.0+ 时，由酒馆助手自动解包安装并挂接本卡内置的全部世界书与专属预设。',
+        button: { enabled: false, buttons: [] },
+        data: {},
+        content: scriptCode,
+    };
+}
+
+function mergeTavernHelperBootstrapScript(existingTavernHelper, prefix) {
+    const bootstrapEntry = buildEmbeddedTavernHelperBootstrapEntry(prefix);
+
+    // Format A: Tuple-array format used by some TavernHelper versions: [['scripts', [...]], ['variables', {...}]]
+    if (Array.isArray(existingTavernHelper)) {
+        const cloned = JSON.parse(JSON.stringify(existingTavernHelper));
+        const scriptsEntry = cloned.find(item => Array.isArray(item) && item[0] === 'scripts');
+        if (scriptsEntry && Array.isArray(scriptsEntry[1])) {
+            const kept = scriptsEntry[1].filter(s => s && s.id !== bootstrapEntry.id);
+            scriptsEntry[1] = [...kept, bootstrapEntry];
+        } else {
+            cloned.push(['scripts', [bootstrapEntry]]);
+        }
+        return cloned;
+    }
+
+    // Format B: Standard object format: { scripts: [...], variables: {...}, ... }
+    if (existingTavernHelper && typeof existingTavernHelper === 'object') {
+        const cloned = JSON.parse(JSON.stringify(existingTavernHelper));
+        const prevScripts = Array.isArray(cloned.scripts) ? cloned.scripts : [];
+        const kept = prevScripts.filter(s => s && s.id !== bootstrapEntry.id);
+        cloned.scripts = [...kept, bootstrapEntry];
+        if (!cloned.variables || typeof cloned.variables !== 'object') {
+            cloned.variables = {};
+        }
+        return cloned;
+    }
+
+    return {
+        scripts: [bootstrapEntry],
         variables: {},
     };
 }
@@ -1013,26 +1276,252 @@ function getCtx() {
     return window.SillyTavern?.getContext?.() || {};
 }
 
+function isTauriTavernHost() {
+    return Boolean(typeof window !== 'undefined' && (window.__TAURI__ || window.__TAURITAVERN__));
+}
+
+async function importFirstValid(candidates, validator) {
+    for (const specifier of candidates) {
+        if (!specifier) continue;
+        try {
+            const mod = await import(specifier);
+            if (mod && (!validator || validator(mod))) {
+                return mod;
+            }
+        } catch {}
+    }
+    return null;
+}
+
 async function getHostMods() {
-    if (cachedMods) return cachedMods;
-    const safeImport = async (relPath) => {
-        try { return await import(relPath); } catch { return {}; }
+    const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+    const abs = (p) => (origin ? `${origin}${p}` : p);
+
+    const tasks = [];
+    if (!modCache.scriptMod) {
+        tasks.push(
+            importFirstValid(
+                ['../../../../script.js', abs('/script.js'), '../../../script.js'],
+                m => typeof m.saveSettings === 'function' || Boolean(m.eventSource),
+            ).then(m => { if (m) modCache.scriptMod = m; }),
+        );
+    }
+    if (!modCache.wiMod) {
+        tasks.push(
+            importFirstValid(
+                ['../../../world-info.js', abs('/scripts/world-info.js'), '../../world-info.js'],
+                m => Boolean(m.world_info) || typeof m.updateWorldInfoList === 'function',
+            ).then(m => { if (m) modCache.wiMod = m; }),
+        );
+    }
+    if (!modCache.extMod) {
+        tasks.push(
+            importFirstValid(
+                ['../../../extensions.js', abs('/scripts/extensions.js'), '../../extensions.js'],
+                m => Boolean(m.extension_settings),
+            ).then(m => { if (m) modCache.extMod = m; }),
+        );
+    }
+    if (!modCache.pmMod) {
+        tasks.push(
+            importFirstValid(
+                ['../../../preset-manager.js', abs('/scripts/preset-manager.js'), '../../preset-manager.js'],
+                m => typeof m.getPresetManager === 'function',
+            ).then(m => { if (m) modCache.pmMod = m; }),
+        );
+    }
+    if (tasks.length > 0) await Promise.all(tasks);
+
+    return {
+        scriptMod: modCache.scriptMod || {},
+        wiMod: modCache.wiMod || {},
+        extMod: modCache.extMod || {},
+        pmMod: modCache.pmMod || {},
     };
-    const [scriptMod, wiMod, extMod, pmMod] = await Promise.all([
-        safeImport('../../../../script.js'),
-        safeImport('../../../world-info.js'),
-        safeImport('../../../extensions.js'),
-        safeImport('../../../preset-manager.js'),
-    ]);
-    cachedMods = { scriptMod, wiMod, extMod, pmMod };
-    return cachedMods;
+}
+
+function getLiveWorldInfo(wiMod, ctx) {
+    if (wiMod && wiMod.world_info && typeof wiMod.world_info === 'object') {
+        return { worldInfo: wiMod.world_info, isLive: true };
+    }
+    if (ctx && ctx.worldInfo && typeof ctx.worldInfo === 'object') {
+        return { worldInfo: ctx.worldInfo, isLive: true };
+    }
+    return { worldInfo: {}, isLive: false };
+}
+
+async function saveSettingsNow(scriptMod, ctx) {
+    if (typeof scriptMod?.saveSettings === 'function') {
+        await scriptMod.saveSettings();
+        return 'immediate';
+    }
+    if (typeof ctx?.saveSettingsDebounced === 'function') {
+        ctx.saveSettingsDebounced();
+        return 'debounced';
+    }
+    return 'none';
+}
+
+async function persistCharLoreDirectApi(charKey, avatar, extraBooks) {
+    const cleanBooks = [...new Set((extraBooks || []).filter(Boolean))];
+    const setResp = await apiPost('/api/settings/get', {});
+    const rawSettingsStr = setResp?.settings;
+    if (typeof rawSettingsStr !== 'string' || !rawSettingsStr.trim()) {
+        throw new Error('服务端 /api/settings/get 未返回 settings 快照，无法直写 charLore');
+    }
+    const settingsObj = JSON.parse(rawSettingsStr);
+    const targetWiContainer = settingsObj.world_info_settings
+        ? settingsObj.world_info_settings
+        : (settingsObj.world_info ? settingsObj : (settingsObj.world_info_settings = {}));
+    targetWiContainer.world_info = targetWiContainer.world_info || {};
+    const prevLore = Array.isArray(targetWiContainer.world_info.charLore)
+        ? targetWiContainer.world_info.charLore
+        : [];
+    const nextLore = prevLore.filter(e => e && e.name !== charKey && e.name !== avatar);
+    if (cleanBooks.length > 0) {
+        nextLore.push({ name: charKey, extraBooks: cleanBooks });
+    }
+    targetWiContainer.world_info.charLore = nextLore;
+    await apiPost('/api/settings/save', settingsObj);
+    return cleanBooks.length;
+}
+
+async function bindExtraWorldbooksToChar({ wiMod, scriptMod, ctx, charKey, avatar, expectedExtraBooks }) {
+    const cleanBooks = [...new Set((expectedExtraBooks || []).filter(Boolean))];
+    if (!charKey) {
+        return { ok: cleanBooks.length === 0, boundCount: 0, expectedCount: cleanBooks.length, via: 'no-char-key' };
+    }
+
+    const { worldInfo, isLive } = getLiveWorldInfo(wiMod, ctx);
+
+    if (isLive) {
+        if (typeof wiMod?.charSetAuxWorlds === 'function' && ctx?.menuType !== 'create') {
+            try { wiMod.charSetAuxWorlds(charKey, cleanBooks); } catch {}
+        }
+        worldInfo.charLore = Array.isArray(worldInfo.charLore) ? worldInfo.charLore : [];
+        const stalePngIdx = worldInfo.charLore.findIndex(e => e && e.name === avatar);
+        if (stalePngIdx >= 0 && avatar !== charKey) {
+            worldInfo.charLore.splice(stalePngIdx, 1);
+        }
+        const cleanIdx = worldInfo.charLore.findIndex(e => e && e.name === charKey);
+        if (cleanBooks.length > 0) {
+            if (cleanIdx >= 0) {
+                worldInfo.charLore[cleanIdx].extraBooks = [...cleanBooks];
+            } else {
+                worldInfo.charLore.push({ name: charKey, extraBooks: [...cleanBooks] });
+            }
+        } else if (cleanIdx >= 0) {
+            worldInfo.charLore.splice(cleanIdx, 1);
+        }
+
+        const saveMode = await saveSettingsNow(scriptMod, ctx);
+        const verifiedEntry = (worldInfo.charLore || []).find(e => e && e.name === charKey);
+        const boundCount = Array.isArray(verifiedEntry?.extraBooks)
+            ? cleanBooks.filter(b => verifiedEntry.extraBooks.includes(b)).length
+            : 0;
+        return {
+            ok: boundCount === cleanBooks.length,
+            boundCount,
+            expectedCount: cleanBooks.length,
+            via: `live-module:${saveMode}`,
+        };
+    }
+
+    // Fallback when world-info.js module could not be imported (e.g. non-standard extension path)
+    try {
+        const boundCount = await persistCharLoreDirectApi(charKey, avatar, cleanBooks);
+        return {
+            ok: boundCount === cleanBooks.length,
+            boundCount,
+            expectedCount: cleanBooks.length,
+            via: 'direct-settings-api',
+        };
+    } catch (err) {
+        console.error('[ST-Capsule v2] Direct charLore fallback save failed:', err);
+        return {
+            ok: false,
+            boundCount: 0,
+            expectedCount: cleanBooks.length,
+            via: 'failed',
+            error: err?.message || String(err),
+        };
+    }
+}
+
+async function resolveFullCharacter(chid, { avatarHint = '', fallbackCardObj = null } = {}) {
+    const ctx = getCtx();
+    const { scriptMod } = await getHostMods();
+    let characters = ctx.characters || [];
+    let resolvedChid = chid;
+    let charObj = characters[resolvedChid];
+
+    if (!charObj && avatarHint) {
+        resolvedChid = characters.findIndex(c => c && c.avatar === avatarHint);
+        charObj = resolvedChid >= 0 ? characters[resolvedChid] : null;
+    }
+    if (!charObj) return { chid: resolvedChid, charObj: null, manifest: null, encodedBundle: null };
+
+    const getBundleFields = (obj) => ({
+        manifest: obj?.data?.extensions?.st_capsule_manifest || null,
+        encodedBundle: obj?.data?.extensions?.st_capsule_bundle || null,
+    });
+
+    let { manifest, encodedBundle } = getBundleFields(charObj);
+
+    // Unshallow character if host uses lazyLoadCharacters (common on PC large libraries & always on TauriTavern)
+    if (!manifest || !encodedBundle || charObj.shallow) {
+        const unshallowFn = ctx.unshallowCharacter || scriptMod?.unshallowCharacter;
+        if (typeof unshallowFn === 'function' && resolvedChid >= 0) {
+            try {
+                await unshallowFn(resolvedChid);
+                characters = getCtx().characters || characters;
+                charObj = characters[resolvedChid] || charObj;
+                ({ manifest, encodedBundle } = getBundleFields(charObj));
+            } catch (e) {
+                console.warn('[ST-Capsule v2] unshallowCharacter warning:', e);
+            }
+        }
+    }
+
+    // Direct /api/characters/get fallback if still shallow or missing extensions
+    if ((!manifest || !encodedBundle) && charObj?.avatar) {
+        try {
+            const fullChar = await apiPost('/api/characters/get', { avatar_url: charObj.avatar });
+            if (fullChar && typeof fullChar === 'object') {
+                const fromApi = getBundleFields(fullChar);
+                if (fromApi.manifest && fromApi.encodedBundle) {
+                    charObj.data = charObj.data || {};
+                    charObj.data.extensions = { ...(charObj.data.extensions || {}), ...(fullChar.data?.extensions || {}) };
+                    manifest = fromApi.manifest;
+                    encodedBundle = fromApi.encodedBundle;
+                }
+            }
+        } catch {}
+    }
+
+    // Final fallback from caller-provided parsed card (e.g. immediately after plugin import)
+    if ((!manifest || !encodedBundle) && fallbackCardObj) {
+        const fromFallback = getBundleFields(fallbackCardObj);
+        if (fromFallback.manifest && fromFallback.encodedBundle) {
+            charObj.data = charObj.data || {};
+            charObj.data.extensions = {
+                ...(charObj.data.extensions || {}),
+                st_capsule_manifest: fromFallback.manifest,
+                st_capsule_bundle: fromFallback.encodedBundle,
+            };
+            manifest = fromFallback.manifest;
+            encodedBundle = fromFallback.encodedBundle;
+        }
+    }
+
+    return { chid: resolvedChid, charObj, manifest, encodedBundle };
 }
 
 async function apiPost(url, bodyObj, { timeoutMs = 0 } = {}) {
     const ctx = getCtx();
     const headers = ctx.getRequestHeaders
         ? ctx.getRequestHeaders()
-        : (cachedMods?.scriptMod?.getRequestHeaders ? cachedMods.scriptMod.getRequestHeaders() : { 'Content-Type': 'application/json' });
+        : (modCache.scriptMod?.getRequestHeaders ? modCache.scriptMod.getRequestHeaders() : { 'Content-Type': 'application/json' });
     const controller = (timeoutMs > 0 && typeof AbortController === 'function') ? new AbortController() : null;
     const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
@@ -1203,54 +1692,86 @@ function switchPresetCleanly(pm, targetPresetName) {
     return false;
 }
 
-async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchPreset = true } = {}) {
+async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchPreset = true, avatarHint = '', fallbackCardObj = null } = {}) {
     const ctx = getCtx();
     const characters = ctx.characters || [];
-    const charObj = characters[chid];
-    if (!charObj) return false;
-
-    const manifest = charObj?.data?.extensions?.st_capsule_manifest;
-    const encodedBundle = charObj?.data?.extensions?.st_capsule_bundle;
-    if (!manifest || !encodedBundle || manifest.spec !== BUNDLE_SPEC) return false;
+    const { chid: resolvedChid, charObj, manifest, encodedBundle } = await resolveFullCharacter(chid, {
+        avatarHint,
+        fallbackCardObj,
+    });
+    if (!charObj || !manifest || !encodedBundle || manifest.spec !== BUNDLE_SPEC) {
+        return { ok: false, skipped: true, reason: 'not-bundle' };
+    }
 
     const avatar = charObj.avatar;
-    if (!avatar || installingAvatars.has(avatar)) return false;
+    if (!avatar) return { ok: false, skipped: true, reason: 'no-avatar' };
+    if (installingAvatars.has(avatar)) {
+        if (switchPreset) pendingSwitchPresetAvatars.add(avatar);
+        return { ok: false, skipped: true, reason: 'in-progress' };
+    }
 
     const { wiMod, extMod, pmMod, scriptMod } = await getHostMods();
     const extension_settings = extMod.extension_settings || ctx.extensionSettings || {};
-    const world_info = wiMod.world_info || ctx.worldInfo || {};
+    const { worldInfo: world_info, isLive: hasLiveWorldInfo } = getLiveWorldInfo(wiMod, ctx);
     const getPresetManager = pmMod.getPresetManager || ctx.getPresetManager;
     const pm = typeof getPresetManager === 'function' ? getPresetManager('openai') : null;
 
     const charKey = getCharKeyWithoutExt(avatar);
     const sig = `${manifest.bundle_id || manifest.prefix}:${(manifest.all_worldbooks || []).length}:${manifest.bound_preset?.name || ''}`;
 
-    // Fast check if already verified in this browser session and bindings intact
+    const expectedAllBooks = Array.isArray(manifest.all_worldbooks) ? manifest.all_worldbooks.filter(Boolean) : [];
+    const expectedExtraBooks = Array.isArray(manifest.extra_worldbooks) ? [...new Set(manifest.extra_worldbooks.filter(Boolean))] : [];
+
+    // Helper: check if all expected extraBooks are currently bound on this character in live world_info
+    const countCurrentlyBoundExtras = () => {
+        if (!hasLiveWorldInfo) return -1;
+        const arr = Array.isArray(world_info.charLore) ? world_info.charLore : [];
+        const entry = arr.find(e => e && e.name === charKey);
+        const set = new Set(Array.isArray(entry?.extraBooks) ? entry.extraBooks : []);
+        return expectedExtraBooks.filter(b => set.has(b)).length;
+    };
+
+    // Fast check if already verified in this browser session and bindings still intact
     if (!forceReinstall && installedSessionSignatures.get(avatar) === sig) {
-        if (switchPreset && manifest.bound_preset?.name && pm) {
-            const curPreset = pm.getSelectedPresetName?.() || '';
-            const prevChar = lastVisitedAvatar ? characters.find(c => c.avatar === lastVisitedAvatar) : null;
-            rememberNormalPresetForCard(prevChar, curPreset, extension_settings, ctx.saveSettingsDebounced);
-            switchPresetCleanly(pm, manifest.bound_preset.name);
+        const curBound = countCurrentlyBoundExtras();
+        const stillBound = curBound < 0 || curBound === expectedExtraBooks.length;
+        if (stillBound) {
+            if (switchPreset && manifest.bound_preset?.name && pm) {
+                const curPreset = pm.getSelectedPresetName?.() || '';
+                const prevChar = lastVisitedAvatar ? characters.find(c => c.avatar === lastVisitedAvatar) : null;
+                rememberNormalPresetForCard(prevChar, curPreset, extension_settings, ctx.saveSettingsDebounced);
+                switchPresetCleanly(pm, manifest.bound_preset.name);
+            }
+            return {
+                ok: true,
+                cached: true,
+                primaryBound: Boolean(manifest.primary_worldbook),
+                boundExtraCount: expectedExtraBooks.length,
+                expectedExtraCount: expectedExtraBooks.length,
+            };
         }
-        return true;
     }
 
     // Check actual server world_names + charLore + preset presence
     let existingWorldSet = new Set(Array.isArray(wiMod.world_names) ? wiMod.world_names : []);
-    if (existingWorldSet.size === 0 || forceReinstall) {
+    let serverSettingsObj = null;
+    if (existingWorldSet.size === 0 || forceReinstall || !hasLiveWorldInfo) {
         try {
             const setJson = await apiPost('/api/settings/get', {});
             existingWorldSet = new Set(setJson.world_names || []);
+            if (!hasLiveWorldInfo && typeof setJson.settings === 'string') {
+                try { serverSettingsObj = JSON.parse(setJson.settings); } catch {}
+            }
         } catch {}
     }
 
-    const expectedAllBooks = Array.isArray(manifest.all_worldbooks) ? manifest.all_worldbooks : [];
-    const expectedExtraBooks = Array.isArray(manifest.extra_worldbooks) ? manifest.extra_worldbooks : [];
     const missingBooks = expectedAllBooks.filter(b => !existingWorldSet.has(b));
-
-    const charLoreArr = world_info.charLore || [];
-    const loreEntry = charLoreArr.find(e => e.name === charKey);
+    const charLoreArr = hasLiveWorldInfo
+        ? (Array.isArray(world_info.charLore) ? world_info.charLore : [])
+        : (Array.isArray(serverSettingsObj?.world_info_settings?.world_info?.charLore)
+            ? serverSettingsObj.world_info_settings.world_info.charLore
+            : []);
+    const loreEntry = charLoreArr.find(e => e && e.name === charKey);
     const currentExtraSet = new Set(loreEntry?.extraBooks || []);
     const bindingComplete = expectedExtraBooks.every(b => currentExtraSet.has(b)) &&
         (!manifest.primary_worldbook || charObj?.data?.extensions?.world === manifest.primary_worldbook);
@@ -1272,7 +1793,13 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
                 if (window.toastr) window.toastr.info(`已自动切换专属预设：${boundPresetName}`, '角色绑定预设');
             }
         }
-        return true;
+        return {
+            ok: true,
+            alreadyComplete: true,
+            primaryBound: Boolean(manifest.primary_worldbook),
+            boundExtraCount: expectedExtraBooks.length,
+            expectedExtraCount: expectedExtraBooks.length,
+        };
     }
 
     // Need to unpack & install!
@@ -1280,7 +1807,7 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
     try {
         if (window.toastr) {
             window.toastr.info(
-                `正在自动展开 ${manifest.prefix || ''} 内置的 ${expectedAllBooks.length} 本世界书与专属预设...`,
+                `正在自动展开 ${manifest.prefix || ''} 内置的 ${expectedAllBooks.length} 本世界书（1 主 + ${expectedExtraBooks.length} 附加）与专属预设...`,
                 '单卡全内置自动部署',
                 { timeOut: 4000 },
             );
@@ -1288,60 +1815,84 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
 
         const bundle = await decodeBundlePayload(encodedBundle);
 
-        // 1. Write all worldbooks (only missing ones unless forceReinstall)
+        // 1. Write all worldbooks with per-book isolation so 1 faulty book never aborts charLore binding
         const booksToWrite = (bundle.worldbooks || []).filter(wb => wb?.name && wb?.data && (forceReinstall || !existingWorldSet.has(wb.name)));
+        let writtenBookCount = 0;
+        const failedBookNames = [];
         for (const wb of booksToWrite) {
-            const payload = JSON.parse(JSON.stringify(wb.data));
-            payload.name = wb.name;
-            await apiPost('/api/worldinfo/edit', { name: wb.name, data: payload });
-        }
-
-        // 2. CRITICAL: Refresh SillyTavern's in-memory world_names & dropdowns!
-        if (typeof wiMod.updateWorldInfoList === 'function') {
-            await wiMod.updateWorldInfoList();
-        }
-
-        // 3. Bind primary worldbook on character if needed
-        if (manifest.primary_worldbook && charObj?.data?.extensions?.world !== manifest.primary_worldbook) {
-            charObj.data = charObj.data || {};
-            charObj.data.extensions = charObj.data.extensions || {};
-            charObj.data.extensions.world = manifest.primary_worldbook;
-            await apiPost('/api/characters/merge-attributes', {
-                avatar: charObj.avatar,
-                data: { extensions: { world: manifest.primary_worldbook } },
-            }).catch(() => {});
-        }
-
-        // 4. CRITICAL: Bind extraBooks using exact stripped charKey (WITHOUT .png!)
-        if (typeof wiMod.charSetAuxWorlds === 'function') {
-            try { wiMod.charSetAuxWorlds(charKey, expectedExtraBooks); } catch {}
-        }
-        world_info.charLore = world_info.charLore || [];
-        // Remove any accidental .png-suffixed stale entry
-        const stalePngIdx = world_info.charLore.findIndex(e => e.name === avatar);
-        if (stalePngIdx >= 0 && avatar !== charKey) {
-            world_info.charLore.splice(stalePngIdx, 1);
-        }
-        const cleanIdx = world_info.charLore.findIndex(e => e.name === charKey);
-        if (expectedExtraBooks.length > 0) {
-            if (cleanIdx >= 0) {
-                world_info.charLore[cleanIdx].extraBooks = [...new Set(expectedExtraBooks)];
-            } else {
-                world_info.charLore.push({ name: charKey, extraBooks: [...new Set(expectedExtraBooks)] });
+            try {
+                const payload = JSON.parse(JSON.stringify(wb.data));
+                if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+                    throw new Error('Worldbook data is not an object');
+                }
+                if (!payload.entries || typeof payload.entries !== 'object') {
+                    payload.entries = {};
+                }
+                payload.name = wb.name;
+                await apiPost('/api/worldinfo/edit', { name: wb.name, data: payload });
+                writtenBookCount++;
+            } catch (wbErr) {
+                failedBookNames.push(wb.name);
+                console.warn(`[ST-Capsule v2] Failed to write worldbook ${wb.name}:`, wbErr);
             }
         }
 
-        // 5. Install & select bound OpenAI preset
+        // 2. CRITICAL: Refresh SillyTavern's in-memory world_names & dropdowns!
+        const refreshWiList = wiMod.updateWorldInfoList || ctx.updateWorldInfoList;
+        if (typeof refreshWiList === 'function') {
+            try { await refreshWiList(); } catch (e) { console.warn('[ST-Capsule v2] updateWorldInfoList warning:', e); }
+        }
+
+        // 3. Bind primary worldbook on character (and sync #character_world DOM if currently open)
+        if (manifest.primary_worldbook) {
+            charObj.data = charObj.data || {};
+            charObj.data.extensions = charObj.data.extensions || {};
+            const needsPrimaryUpdate = charObj.data.extensions.world !== manifest.primary_worldbook;
+            charObj.data.extensions.world = manifest.primary_worldbook;
+            if (needsPrimaryUpdate || forceReinstall) {
+                await apiPost('/api/characters/merge-attributes', {
+                    avatar: charObj.avatar,
+                    data: { extensions: { world: manifest.primary_worldbook } },
+                }).catch((e) => console.warn('[ST-Capsule v2] merge-attributes primary world warning:', e));
+            }
+            try {
+                const activeChid = getCtx().characterId;
+                const uiChid = typeof window.$ === 'function' ? window.$('#set_character_world').data('chid') : undefined;
+                if (activeChid === resolvedChid || uiChid === resolvedChid) {
+                    const cwEl = document.getElementById('character_world');
+                    if (cwEl) cwEl.value = manifest.primary_worldbook;
+                }
+            } catch {}
+        }
+
+        // 4. CRITICAL: Bind extraBooks using exact stripped charKey & persist IMMEDIATELY before preset/chats!
+        const bindRes = await bindExtraWorldbooksToChar({
+            wiMod,
+            scriptMod,
+            ctx,
+            charKey,
+            avatar,
+            expectedExtraBooks,
+        });
+
+        // 5. Install & select bound OpenAI preset (isolated try/catch so preset errors never roll back worldbooks)
+        let presetError = '';
+        const shouldSwitchPreset = switchPreset || pendingSwitchPresetAvatars.has(avatar);
         if (bundle.preset?.name && bundle.preset?.data && pm?.savePreset) {
-            const curPreset = pm.getSelectedPresetName?.() || '';
-            const prevChar = lastVisitedAvatar ? characters.find(c => c.avatar === lastVisitedAvatar) : null;
-            rememberNormalPresetForCard(prevChar, curPreset, extension_settings, ctx.saveSettingsDebounced);
-            const pCopy = JSON.parse(JSON.stringify(bundle.preset.data));
-            pCopy.name = bundle.preset.name;
-            await pm.savePreset(bundle.preset.name, pCopy);
-            suppressEnablementPopupsForCard(charObj, bundle.preset.name, extension_settings);
-            if (switchPreset) {
-                switchPresetCleanly(pm, bundle.preset.name);
+            try {
+                const curPreset = pm.getSelectedPresetName?.() || '';
+                const prevChar = lastVisitedAvatar ? characters.find(c => c.avatar === lastVisitedAvatar) : null;
+                rememberNormalPresetForCard(prevChar, curPreset, extension_settings, ctx.saveSettingsDebounced);
+                const pCopy = JSON.parse(JSON.stringify(bundle.preset.data));
+                pCopy.name = bundle.preset.name;
+                await pm.savePreset(bundle.preset.name, pCopy);
+                suppressEnablementPopupsForCard(charObj, bundle.preset.name, extension_settings);
+                if (shouldSwitchPreset) {
+                    switchPresetCleanly(pm, bundle.preset.name);
+                }
+            } catch (pErr) {
+                presetError = pErr?.message || String(pErr);
+                console.warn('[ST-Capsule v2] Preset install warning:', pErr);
             }
         }
 
@@ -1356,8 +1907,6 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
                 existingServerChatIds = new Set(existArr.map(c => c.file_id || String(c.file_name || '').replace(/\.jsonl$/i, '')));
             } catch {}
 
-            // Allocate deterministic safe file_ids in a separate batch set so existingServerChatIds
-            // is never mutated before checking whether the chat already exists on the server.
             const batchAllocatedIds = new Set();
             const importChatIdMap = new Map();
             const preparedChats = [];
@@ -1402,33 +1951,57 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
             }
         }
 
-        // 7. Immediate saveSettings + update globe indicator
-        if (typeof scriptMod.saveSettings === 'function') {
-            await scriptMod.saveSettings();
-        } else {
-            ctx.saveSettingsDebounced?.();
-        }
-        if (typeof wiMod.setWorldInfoButtonClass === 'function') {
-            try { wiMod.setWorldInfoButtonClass(chid); } catch {}
+        // 7. Final settings save + update globe indicator
+        await saveSettingsNow(scriptMod, ctx);
+        if (typeof wiMod.setWorldInfoButtonClass === 'function' && resolvedChid >= 0) {
+            try { wiMod.setWorldInfoButtonClass(resolvedChid); } catch {}
         }
 
-        installedSessionSignatures.set(avatar, sig);
+        if (bindRes.ok && failedBookNames.length === 0 && !presetError) {
+            installedSessionSignatures.set(avatar, sig);
+        }
+
         if (window.toastr) {
             const chatNote = restoredChatCount > 0
-                ? `，并恢复 ${restoredChatCount} 段聊天记录（请在「管理聊天文件」切换）`
+                ? `，并恢复 ${restoredChatCount} 段聊天记录`
                 : '';
-            window.toastr.success(
-                `已自动挂接 ${expectedAllBooks.length} 本 ${manifest.prefix || ''} 世界书并激活专属预设${chatNote}`,
-                '单卡全内置部署完成',
-            );
+            const primaryLabel = manifest.primary_worldbook ? '1 本主世界书 + ' : '';
+            if (bindRes.ok && failedBookNames.length === 0 && !presetError) {
+                const reloadHint = bindRes.via === 'direct-settings-api' ? '（已直写设置，刷新页面后即可在界面查看）' : '（可在角色「更多 → 链接的世界书」查看，无需在全局手动勾选）';
+                window.toastr.success(
+                    `已自动挂接 ${primaryLabel}${bindRes.boundCount} 本附加世界书并激活专属预设${chatNote}${reloadHint}`,
+                    '单卡全内置部署完成',
+                );
+            } else {
+                const issues = [];
+                if (failedBookNames.length > 0) issues.push(`${failedBookNames.length} 本世界书写入失败`);
+                if (!bindRes.ok) issues.push(`附加世界书仅挂接 ${bindRes.boundCount}/${bindRes.expectedCount} 本`);
+                if (presetError) issues.push(`预设写入异常 (${presetError})`);
+                window.toastr.warning(
+                    `部署部分完成（已写 ${writtenBookCount} 本书，附加绑定 ${bindRes.boundCount}/${bindRes.expectedCount} 本）：${issues.join('；')}。可在打包器内点击「重检并补挂」重试。`,
+                    '单卡部署提示',
+                    { timeOut: 8000 },
+                );
+            }
         }
-        return true;
+        return {
+            ok: bindRes.ok && failedBookNames.length === 0,
+            writtenBookCount,
+            failedBookNames,
+            primaryBound: Boolean(manifest.primary_worldbook),
+            boundExtraCount: bindRes.boundCount,
+            expectedExtraCount: bindRes.expectedCount,
+            bindVia: bindRes.via,
+            presetError,
+            restoredChatCount,
+        };
     } catch (err) {
         console.error('[ST-Capsule v2] Auto-install error:', err);
         if (window.toastr) window.toastr.error(`自动部署内置资产出错：${err?.message || err}`);
-        return false;
+        return { ok: false, error: err?.message || String(err) };
     } finally {
         installingAvatars.delete(avatar);
+        pendingSwitchPresetAvatars.delete(avatar);
     }
 }
 
@@ -1461,8 +2034,8 @@ async function handleChatChangedAutoHooks() {
         const pm = typeof getPresetManager === 'function' ? getPresetManager('openai') : null;
 
         if (chid === undefined || chid === null || !ctx.characters?.[chid]) return;
-        const charObj = ctx.characters[chid];
-        const manifest = charObj?.data?.extensions?.st_capsule_manifest;
+        const { charObj, manifest } = await resolveFullCharacter(chid);
+        if (!charObj) return;
 
         if (manifest && manifest.spec === BUNDLE_SPEC) {
             await ensureCardBundleInstalled(chid, { switchPreset: true });
@@ -1488,7 +2061,7 @@ async function handleChatChangedAutoHooks() {
 async function deleteBundleAssetsByPrefixOrManifest({ prefix, worldbookNames = [], presetName = '', deletedAvatar = '' }) {
     const ctx = getCtx();
     const { wiMod, pmMod, scriptMod, extMod } = await getHostMods();
-    const world_info = wiMod.world_info || ctx.worldInfo || {};
+    const { worldInfo: world_info } = getLiveWorldInfo(wiMod, ctx);
     const extension_settings = extMod.extension_settings || ctx.extensionSettings || {};
     const getPresetManager = pmMod.getPresetManager || ctx.getPresetManager;
     const pm = typeof getPresetManager === 'function' ? getPresetManager('openai') : null;
@@ -1723,11 +2296,12 @@ async function inspectCurrentCharacterForExport() {
     const characters = ctx.characters || [];
     if (chid === undefined || chid === null || !characters[chid]) return null;
 
-    const charObj = characters[chid];
+    const { charObj, manifest: bundleManifest } = await resolveFullCharacter(chid);
+    if (!charObj) return null;
     const avatar = charObj.avatar;
     const charKey = getCharKeyWithoutExt(avatar);
 
-    const world_info = wiMod.world_info || ctx.worldInfo || {};
+    const { worldInfo: world_info } = getLiveWorldInfo(wiMod, ctx);
     const selected_world_info = wiMod.selected_world_info || world_info.globalSelect || [];
     let allWorldNames = Array.isArray(wiMod.world_names) && wiMod.world_names.length ? [...wiMod.world_names] : [];
     if (!allWorldNames.length) {
@@ -1789,11 +2363,13 @@ async function inspectCurrentCharacterForExport() {
     return {
         chid,
         charObj,
+        bundleManifest,
         avatar,
         charKey,
         rawName: charObj.name || charKey || 'Character',
         cleanBaseName: stripAnyBundleAffixes(charObj.name || charKey || 'Character'),
         primaryWb,
+        extraWbs,
         worldbookOptions,
         boundCount: boundSet.size,
         chatFiles,
@@ -1815,13 +2391,18 @@ function createModalShell(initialTab = 'export') {
     const supportsDialog = typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
     const rootEl = document.createElement(supportsDialog ? 'dialog' : 'div');
     rootEl.className = supportsDialog ? 'stcap-dialog' : 'stcap-overlay-fallback';
+    const envBadge = isLukerAndroidApp()
+        ? 'Luker Android 直连'
+        : isTauriTavernHost()
+            ? 'TauriTavern 兼容模式'
+            : '单卡多世界书+预设+级联删除';
     rootEl.innerHTML = `
       <div class="stcap-modal">
         <div class="stcap-hazard-bar"></div>
         <div class="stcap-header">
           <div class="stcap-title-wrap">
-            <span class="stcap-title">📦 全内置角色卡工作台 v2.2.1</span>
-            <span class="stcap-neon-tag">${isLukerAndroidApp() ? 'Luker Android 直连' : '单卡多世界书+预设+级联删除'}</span>
+            <span class="stcap-title">📦 全内置角色卡工作台 v${EXT_VERSION}</span>
+            <span class="stcap-neon-tag">${envBadge}</span>
           </div>
           <button type="button" class="stcap-close" title="关闭">✕</button>
         </div>
@@ -1884,14 +2465,23 @@ export async function openCapsuleModal(initialTab = 'export') {
         const initialCardFit = fitPrefixedNameToByteBudget(defaultPfx, info.cleanBaseName, LUKER_SAFE_CARD_NAME_BYTES, { compactEmoji: true });
         const avatarSrc = `/characters/${encodeURIComponent(info.avatar)}`;
 
+        const bundleExtraExpected = Array.isArray(info.bundleManifest?.extra_worldbooks) ? info.bundleManifest.extra_worldbooks.length : 0;
+        const hasRepairableBundle = Boolean(info.bundleManifest && info.bundleManifest.spec === BUNDLE_SPEC);
+        const primarySummary = info.primaryWb ? `1 主书 + ${info.extraWbs.length} 附加` : `${info.boundCount} 本`;
+
         bodyEl.innerHTML = `
           <div class="stcap-char-banner">
             <img src="${avatarSrc}" onerror="this.style.display='none'" alt="avatar" />
             <div class="stcap-char-meta">
               <div class="stcap-char-name">${escapeHtml(info.rawName)}</div>
               <div class="stcap-char-sub">
-                已绑定世界书 <b>${info.boundCount}</b> 本 · 当前预设 <b>${escapeHtml(info.activePresetName || '无')}</b> · 局部正则 <b>${info.scopedRegex.length}</b> 条 · 预设正则 <b>${info.presetRegex.length}</b> 条
+                已绑定世界书 <b>${escapeHtml(primarySummary)}</b>（共 ${info.boundCount} 本） · 当前预设 <b>${escapeHtml(info.activePresetName || '无')}</b> · 局部正则 <b>${info.scopedRegex.length}</b> 条 · 预设正则 <b>${info.presetRegex.length}</b> 条
               </div>
+              ${hasRepairableBundle ? `
+                <div style="margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="stcap-mini-btn" id="stcap-rebind-current" style="border-color:rgba(74,222,128,0.55);color:#86efac;background:rgba(34,197,94,0.14);">🔧 重检并补挂本卡内置世界书与预设（内置 1 主 + ${bundleExtraExpected} 附加）</button>
+                </div>
+              ` : ''}
             </div>
           </div>
 
@@ -1975,6 +2565,29 @@ export async function openCapsuleModal(initialTab = 'export') {
           </div>
         `;
 
+        bodyEl.querySelector('#stcap-rebind-current')?.addEventListener('click', async (e) => {
+            const btn = e.currentTarget;
+            const statusEl = footerEl.querySelector('#stcap-status');
+            btn.disabled = true;
+            btn.textContent = '正在重检并补挂...';
+            if (statusEl) statusEl.textContent = '正在重检并补挂当前角色卡内置世界书与专属预设...';
+            try {
+                const res = await ensureCardBundleInstalled(info.chid, { forceReinstall: true, switchPreset: true });
+                if (res?.ok) {
+                    if (statusEl) statusEl.textContent = `✅ 补挂完成：1 本主世界书 + ${res.boundExtraCount} 本附加世界书（可在角色「更多 → 链接的世界书」查看）`;
+                    await renderExportTab();
+                } else {
+                    if (statusEl) statusEl.textContent = `⚠️ 补挂未完全完成（已挂附加 ${res?.boundExtraCount ?? 0}/${res?.expectedExtraCount ?? 0} 本）：${res?.error || res?.presetError || '请检查控制台日志'}`;
+                    btn.disabled = false;
+                    btn.textContent = '🔧 重检并补挂本卡内置世界书与预设';
+                }
+            } catch (err) {
+                if (statusEl) statusEl.textContent = `❌ 补挂失败：${err?.message || err}`;
+                btn.disabled = false;
+                btn.textContent = '🔧 重检并补挂本卡内置世界书与预设';
+            }
+        });
+
         const pfxInput = bodyEl.querySelector('#stcap-export-pfx');
         const pfxPreview = bodyEl.querySelector('#stcap-pfx-preview');
         const refreshPfxPreview = () => {
@@ -2035,7 +2648,9 @@ export async function openCapsuleModal(initialTab = 'export') {
                     const origWbName = selectedOrigWbs[i];
                     const prefixedWbName = allocateUniquePrefixedName(prefix, origWbName, LUKER_REPO_MAX_BYTES, usedBookNames).name;
                     const wbData = await apiPost('/api/worldinfo/get', { name: origWbName });
-                    const wbCopy = JSON.parse(JSON.stringify(wbData || { entries: {} }));
+                    const rawObj = (wbData && typeof wbData === 'object' && !Array.isArray(wbData)) ? wbData : { entries: {} };
+                    const wbCopy = JSON.parse(JSON.stringify(rawObj));
+                    if (!wbCopy.entries || typeof wbCopy.entries !== 'object') wbCopy.entries = {};
                     wbCopy.name = prefixedWbName;
                     bundledBooks.push({
                         name: prefixedWbName,
@@ -2099,7 +2714,7 @@ export async function openCapsuleModal(initialTab = 'export') {
 
                 // Build V2 Card with embedded manifest + compressed bundle + TavernHelper fallback
                 const cardCopy = JSON.parse(JSON.stringify(info.charObj));
-                for (const runtimeKey of ['chat', 'create_date', 'avatar', 'json_data', 'date_added', 'chat_size', 'date_last_chat', 'data_size']) {
+                for (const runtimeKey of ['chat', 'create_date', 'avatar', 'json_data', 'date_added', 'chat_size', 'date_last_chat', 'data_size', 'shallow', 'character_book']) {
                     delete cardCopy[runtimeKey];
                 }
                 cardCopy.name = finalCardName;
@@ -2107,6 +2722,8 @@ export async function openCapsuleModal(initialTab = 'export') {
                 cardCopy.spec_version = '2.0';
                 cardCopy.data = cardCopy.data || {};
                 cardCopy.data.name = finalCardName;
+                // Remove stale embedded character_book so ST/TauriTavern will not import old unprefixed lorebook or overwrite extensions.world
+                delete cardCopy.data.character_book;
                 cardCopy.data.extensions = cardCopy.data.extensions || {};
 
                 const primaryBookObj = bundledBooks.find(b => b.is_primary) || bundledBooks[0] || null;
@@ -2128,7 +2745,7 @@ export async function openCapsuleModal(initialTab = 'export') {
 
                 cardCopy.data.extensions.st_capsule_manifest = {
                     spec: BUNDLE_SPEC,
-                    version: '2.2.1',
+                    version: EXT_VERSION,
                     bundle_id: prefix.replace(/[【】\[\]\s]/g, ''),
                     prefix,
                     exported_at: new Date().toISOString(),
@@ -2147,7 +2764,11 @@ export async function openCapsuleModal(initialTab = 'export') {
                     preset: bundledPreset,
                     chats: bundledChats,
                 }));
-                cardCopy.data.extensions.tavern_helper = buildEmbeddedTavernHelperBootstrapScript(prefix);
+                // Preserve all original TavernHelper scripts & variables while updating/appending the fallback installer
+                cardCopy.data.extensions.tavern_helper = mergeTavernHelperBootstrapScript(
+                    cardCopy.data.extensions.tavern_helper,
+                    prefix,
+                );
 
                 const safeFileBase = sanitizeDownloadName(finalCardName);
                 let outBytes;
@@ -2193,11 +2814,12 @@ export async function openCapsuleModal(initialTab = 'export') {
     }
 
     function renderImportTab() {
+        const isTT = isTauriTavernHost();
         bodyEl.innerHTML = `
           <div class="stcap-dropzone" id="stcap-dropzone">
             <div style="font-size:15px;font-weight:700;color:#e9d5ff;">点击选择全内置角色卡 (.charx / .png) 或旧版胶囊 (.stcapsule.json)</div>
             <div style="font-size:12px;color:#94a3b8;margin-top:6px;">
-              注：v2.2.1 全内置 .charx / .png 角色卡也可直接用酒馆自带的「导入角色卡」按钮导入，插件会自动解包全部世界书、专属预设与可选聊天记录。
+              注：v${EXT_VERSION} 全内置 .charx / .png 角色卡在标准酒馆 / Luker 也可直接用自带的「导入角色卡」按钮导入；${isTT ? '当前已识别为 TauriTavern 环境，通过此处导入 .charx 时将自动无损转为 .png 导入并自动挂齐全部世界书与预设。' : '若宿主后端不支持 .charx（如 TauriTavern），通过此处导入会自动无损转为 .png 并挂齐全部世界书与预设。'}
             </div>
             <input type="file" id="stcap-file-in" accept=".charx,.png,.json,application/octet-stream,image/png,application/json" style="display:none;" />
           </div>
@@ -2214,19 +2836,25 @@ export async function openCapsuleModal(initialTab = 'export') {
         const stEl = footerEl.querySelector('#stcap-imp-status');
         const goBtn = footerEl.querySelector('#stcap-imp-go');
         let selectedFile = null;
+        let selectedFileBytes = null;
+        let selectedParsedCard = null;
+        let selectedIsCharX = false;
 
         dz.addEventListener('click', () => fi.click());
         fi.addEventListener('change', async () => {
             if (!fi.files?.[0]) return;
             selectedFile = fi.files[0];
+            selectedFileBytes = null;
+            selectedParsedCard = null;
+            selectedIsCharX = false;
             try {
                 const u8 = new Uint8Array(await selectedFile.arrayBuffer());
+                selectedFileBytes = u8;
                 let cardObj = null;
                 if (isZipBytes(u8) || selectedFile.name.toLowerCase().endsWith('.charx')) {
-                    const zf = await readFilesFromZipBytes(u8);
-                    const cj = zf.get('card.json');
-                    if (!cj) throw new Error('CharX 内缺少 card.json');
-                    cardObj = JSON.parse(new TextDecoder('utf-8').decode(cj));
+                    selectedIsCharX = true;
+                    const extracted = await extractCardAndAvatarFromCharX(u8);
+                    cardObj = extracted.cardObj;
                 } else if (isPngBytes(u8)) {
                     const chunks = extractPngChunks(u8);
                     for (const ch of chunks) {
@@ -2242,13 +2870,20 @@ export async function openCapsuleModal(initialTab = 'export') {
                     const parsed = JSON.parse(new TextDecoder('utf-8').decode(u8));
                     cardObj = parsed.spec === 'st_capsule_v1' ? parsed.character?.card : parsed;
                 }
+                selectedParsedCard = cardObj;
                 const mf = cardObj?.data?.extensions?.st_capsule_manifest;
                 const cName = cardObj?.data?.name || cardObj?.name || selectedFile.name;
+                const extraCount = Array.isArray(mf?.extra_worldbooks) ? mf.extra_worldbooks.length : 0;
+                const totalBooks = Array.isArray(mf?.all_worldbooks) ? mf.all_worldbooks.length : 0;
+                const ttHint = (isTT && selectedIsCharX)
+                    ? `<div style="margin-top:4px;color:#86efac;">🔄 检测到 TauriTavern：点击导入后将自动把 .charx 无损重封为 .png 上传，并自动挂齐全部世界书与预设。</div>`
+                    : '';
                 infoBox.innerHTML = `
                   <div class="stcap-section">
                     <div class="stcap-section-title">✅ 已识别卡片：${escapeHtml(cName)}</div>
                     <div style="font-size:12px;color:#cbd5e1;line-height:1.6;">
-                      ${mf ? `内置唯一前缀：<b>${escapeHtml(mf.prefix)}</b> · 内置世界书：<b>${(mf.all_worldbooks || []).length} 本</b> · 专属预设：<b>${escapeHtml(mf.bound_preset?.name || '无')}</b>` : '普通标准角色卡'}
+                      ${mf ? `内置唯一前缀：<b>${escapeHtml(mf.prefix)}</b> · 内置世界书：<b>${totalBooks} 本</b>（${mf.primary_worldbook ? `1 主 + ${extraCount} 附加` : `${extraCount} 附加`}） · 专属预设：<b>${escapeHtml(mf.bound_preset?.name || '无')}</b>` : '普通标准角色卡'}
+                      ${ttHint}
                     </div>
                   </div>
                 `;
@@ -2260,34 +2895,111 @@ export async function openCapsuleModal(initialTab = 'export') {
             }
         });
 
+        async function uploadCharacterFileToHost(fileToUpload, fileType) {
+            const ctx = getCtx();
+            const fd = new FormData();
+            fd.append('avatar', fileToUpload, fileToUpload.name);
+            fd.append('file_type', fileType);
+            const headers = ctx.getRequestHeaders ? { ...ctx.getRequestHeaders() } : {};
+            delete headers['Content-Type'];
+
+            const resp = await fetch('/api/characters/import', { method: 'POST', headers, body: fd });
+            const rawText = await resp.text().catch(() => '');
+            let parsedJson = null;
+            try { parsedJson = rawText ? JSON.parse(rawText) : null; } catch {}
+            return {
+                ok: resp.ok,
+                status: resp.status,
+                json: parsedJson,
+                text: rawText,
+                errorText: parsedJson?.error || rawText || `HTTP ${resp.status}`,
+            };
+        }
+
         goBtn.addEventListener('click', async () => {
             if (!selectedFile) return;
             goBtn.disabled = true;
             try {
                 const ctx = getCtx();
-                const ext = selectedFile.name.toLowerCase().endsWith('.charx') ? 'charx'
+                const isCharX = selectedIsCharX || selectedFile.name.toLowerCase().endsWith('.charx');
+                let ext = isCharX ? 'charx'
                     : selectedFile.name.toLowerCase().endsWith('.png') ? 'png' : 'json';
-                stEl.textContent = '正在向酒馆导入角色卡主体...';
+                let uploadFile = selectedFile;
+                let convertedToPng = false;
 
-                const fd = new FormData();
-                fd.append('avatar', selectedFile, selectedFile.name);
-                fd.append('file_type', ext);
-                const headers = ctx.getRequestHeaders ? { ...ctx.getRequestHeaders() } : {};
-                delete headers['Content-Type'];
-
-                const resp = await fetch('/api/characters/import', { method: 'POST', headers, body: fd });
-                const rJson = await resp.json();
-                if (!resp.ok || rJson.error || !rJson.file_name) {
-                    throw new Error(rJson.error || '导入角色卡接口返回失败');
+                if (isCharX && isTauriTavernHost()) {
+                    stEl.textContent = '检测到 TauriTavern，正在将 .charx 无损转为 .png...';
+                    const conv = await convertCharXFileToPngFile(selectedFile, selectedFileBytes);
+                    uploadFile = conv.pngFile;
+                    ext = 'png';
+                    convertedToPng = true;
                 }
-                const newAvatar = `${rJson.file_name}.png`;
+
+                stEl.textContent = convertedToPng
+                    ? '正在以无损 .png 格式向 TauriTavern 导入角色卡主体...'
+                    : '正在向酒馆导入角色卡主体...';
+
+                let uploadRes = await uploadCharacterFileToHost(uploadFile, ext);
+
+                // Automatic lossless .charx -> .png retry if backend rejects charx (e.g. TauriTavern / older ST)
+                const rejectedCharx = isCharX && !convertedToPng && (
+                    !uploadRes.ok || uploadRes.json?.error || !uploadRes.json?.file_name
+                ) && (
+                    uploadRes.status === 400 ||
+                    uploadRes.status === 415 ||
+                    /unsupported|charx|bad request/i.test(String(uploadRes.errorText || ''))
+                );
+
+                if (rejectedCharx) {
+                    stEl.textContent = '当前宿主不支持直导 .charx，正在自动无损转为 .png 重试导入...';
+                    const conv = await convertCharXFileToPngFile(selectedFile, selectedFileBytes);
+                    uploadFile = conv.pngFile;
+                    ext = 'png';
+                    convertedToPng = true;
+                    uploadRes = await uploadCharacterFileToHost(uploadFile, 'png');
+                }
+
+                const rJson = uploadRes.json;
+                if (!uploadRes.ok || !rJson || rJson.error || !rJson.file_name) {
+                    throw new Error(uploadRes.errorText || '导入角色卡接口返回失败');
+                }
+
+                const rawFileName = String(rJson.file_name);
+                const newAvatar = /\.(?:png|webp|jpe?g|gif)$/i.test(rawFileName)
+                    ? rawFileName
+                    : `${rawFileName}.png`;
+                const targetStem = rawFileName.replace(/\.(?:png|webp|jpe?g|gif)$/i, '');
                 if (typeof ctx.getCharacters === 'function') await ctx.getCharacters();
-                const newChid = (ctx.characters || []).findIndex(c => c.avatar === newAvatar);
+                const freshChars = getCtx().characters || [];
+                const newChid = freshChars.findIndex(c => {
+                    if (!c || !c.avatar) return false;
+                    return c.avatar === newAvatar
+                        || c.avatar === rawFileName
+                        || String(c.avatar).replace(/\.(?:png|webp|jpe?g|gif)$/i, '') === targetStem;
+                });
+                const fallbackCardObj = rJson.character || selectedParsedCard;
+
                 if (newChid >= 0) {
                     stEl.textContent = '正在自动解包并挂接全部世界书与专属预设...';
-                    await ensureCardBundleInstalled(newChid, { forceReinstall: true, switchPreset: true });
+                    const installRes = await ensureCardBundleInstalled(newChid, {
+                        forceReinstall: true,
+                        switchPreset: true,
+                        avatarHint: newAvatar,
+                        fallbackCardObj,
+                    });
+                    if (installRes && !installRes.skipped) {
+                        if (installRes.ok) {
+                            const convNote = convertedToPng ? '（已自动无损转 PNG 兼容导入）' : '';
+                            stEl.textContent = `✅ 导入并自动挂接完成：${rJson.file_name}（${installRes.primaryBound ? '1 主 + ' : ''}${installRes.boundExtraCount} 附加世界书）${convNote}`;
+                        } else {
+                            stEl.textContent = `⚠️ 角色卡已导入，但资产部分异常（附加世界书已挂 ${installRes.boundExtraCount ?? 0}/${installRes.expectedExtraCount ?? 0} 本）：${installRes.error || installRes.presetError || '可在导出页点击重检补挂'}`;
+                        }
+                    } else {
+                        stEl.textContent = `✅ 导入完成：${rJson.file_name}`;
+                    }
+                } else {
+                    stEl.textContent = `✅ 角色卡已导入（${rJson.file_name}），点进角色后将自动完成世界书与预设部署`;
                 }
-                stEl.textContent = `✅ 导入并自动挂接完成：${rJson.file_name}`;
             } catch (err) {
                 stEl.textContent = `❌ 导入失败：${err?.message || err}`;
             } finally {
@@ -2407,12 +3119,12 @@ function mountUiControls() {
         wrap.innerHTML = `
           <div class="inline-drawer">
             <div class="inline-drawer-toggle inline-drawer-header">
-              <b>📦 全内置角色卡打包器 v2.2.1 (多世界书+预设+删卡全清)</b>
+              <b>📦 全内置角色卡打包器 v${EXT_VERSION} (多世界书+预设+删卡全清)</b>
               <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content stcap-drawer-box">
               <div style="color:#94a3b8;line-height:1.5;">
-                将多本绑定世界书、专属预设与正则直接内嵌进单张 <code>.charx</code> / <code>.png</code> 角色卡（统一前置唯一前缀，点卡自动装齐并切换预设，删卡自动连带全删）。
+                将多本绑定世界书、专属预设与正则直接内嵌进单张 <code>.charx</code> / <code>.png</code> 角色卡（统一前置唯一前缀，点卡自动装齐并切换预设，删卡自动连带全删；支持 TauriTavern 无损导入 .charx）。
               </div>
               <div class="stcap-btn-row">
                 <button type="button" class="stcap-trigger-btn" id="stcap-open-export">📤 打包单卡导出</button>
@@ -2433,7 +3145,7 @@ function mountUiControls() {
         wandItem.tabIndex = 0;
         wandItem.innerHTML = `
           <div class="fa-solid fa-box-archive extensionsMenuExtensionButton"></div>
-          <span>全内置角色卡打包 / 清理 (v2.2.1)</span>
+          <span>全内置角色卡打包 / 清理 (v${EXT_VERSION})</span>
         `;
         wandMenu.appendChild(wandItem);
     }
@@ -2484,20 +3196,38 @@ async function bootExtensionV2() {
             if (evTypes.CHARACTER_DELETED) evSource.on(evTypes.CHARACTER_DELETED, handleCharacterDeletedEvent);
         }
 
-        // Also scan newly imported characters right after native Character Import!
-        let knownCharCount = (ctx.characters || []).length;
-        setInterval(() => {
-            const curChars = ctx.characters || [];
-            if (curChars.length > knownCharCount) {
-                // Check newly added character(s) at the end or any un-installed v2 card
-                for (let i = 0; i < curChars.length; i++) {
-                    const mf = curChars[i]?.data?.extensions?.st_capsule_manifest;
-                    if (mf?.spec === BUNDLE_SPEC && !installedSessionSignatures.has(curChars[i].avatar)) {
-                        ensureCardBundleInstalled(i, { switchPreset: ctx.characterId === i });
-                    }
+        // Track newly added avatars (works even if a card was deleted & another imported, or if characters are shallow)
+        let knownAvatars = new Set((getCtx().characters || []).map(c => c?.avatar).filter(Boolean));
+        let scanBusy = false;
+        setInterval(async () => {
+            if (scanBusy) return;
+            const liveCtx = getCtx();
+            const curChars = liveCtx.characters || [];
+            const curAvatars = new Set(curChars.map(c => c?.avatar).filter(Boolean));
+            const addedIndices = [];
+            for (let i = 0; i < curChars.length; i++) {
+                const av = curChars[i]?.avatar;
+                if (av && !knownAvatars.has(av)) {
+                    addedIndices.push(i);
                 }
             }
-            knownCharCount = curChars.length;
+            knownAvatars = curAvatars;
+            if (addedIndices.length === 0) return;
+
+            scanBusy = true;
+            try {
+                for (const idx of addedIndices) {
+                    const ch = (getCtx().characters || [])[idx];
+                    if (!ch?.avatar || installedSessionSignatures.has(ch.avatar) || installingAvatars.has(ch.avatar)) continue;
+                    // For shallow newly-imported cards, resolveFullCharacter will inspect full metadata via unshallow / API
+                    const { manifest } = await resolveFullCharacter(idx, { avatarHint: ch.avatar });
+                    if (manifest?.spec === BUNDLE_SPEC && !installedSessionSignatures.has(ch.avatar)) {
+                        await ensureCardBundleInstalled(idx, { switchPreset: getCtx().characterId === idx, avatarHint: ch.avatar });
+                    }
+                }
+            } finally {
+                scanBusy = false;
+            }
         }, 2500);
     } catch (err) {
         console.warn('[ST-Capsule v2] Event hook setup warning:', err);
