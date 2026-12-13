@@ -1,5 +1,5 @@
 // ============================================================================
-// ST-Capsule-Packer v2.2.3 — All-in-One Card Native Multi-Worldbook & Preset
+// ST-Capsule-Packer v2.2.4 — All-in-One Card Native Multi-Worldbook & Preset
 // - Embeds multi-worldbooks (1 primary + N extraBooks), bound OpenAI preset,
 //   and scoped regexes directly inside a SINGLE Character Card (.charx / .png)
 //   via card.data.extensions.st_capsule_manifest + st_capsule_bundle
@@ -20,7 +20,7 @@
 // ============================================================================
 
 const EXT_ID = 'st-capsule-packer';
-const EXT_VERSION = '2.2.3';
+const EXT_VERSION = '2.2.4';
 const BUNDLE_SPEC = 'st_card_bundle_v2';
 const BUNDLE_PREFIX_MAGIC = 'STBND2:GZIP:';
 const LEGACY_CAP_MAGIC_GZIP = 'STCAP1:GZIP:';
@@ -3232,14 +3232,16 @@ function mountUiControls() {
               <b>📦 全内置角色卡打包器 v${EXT_VERSION} (多世界书+预设+删卡全清)</b>
               <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
-            <div class="inline-drawer-content stcap-drawer-box">
-              <div style="color:#94a3b8;line-height:1.5;">
-                将多本绑定世界书、专属预设与正则直接内嵌进单张 <code>.charx</code> / <code>.png</code> 角色卡（统一前置唯一前缀，点卡自动装齐并切换预设，删卡自动连带全删；支持 TauriTavern 无损导入 .charx）。
-              </div>
-              <div class="stcap-btn-row">
-                <button type="button" class="stcap-trigger-btn" id="stcap-open-export">📤 打包单卡导出</button>
-                <button type="button" class="stcap-trigger-btn" id="stcap-open-import">📥 导入单卡</button>
-                <button type="button" class="stcap-trigger-btn" id="stcap-open-clean">🧹 前缀残留清理</button>
+            <div class="inline-drawer-content">
+              <div class="stcap-drawer-box">
+                <div style="color:#94a3b8;line-height:1.5;">
+                  将多本绑定世界书、专属预设与正则直接内嵌进单张 <code>.charx</code> / <code>.png</code> 角色卡（统一前置唯一前缀，点卡自动装齐并切换预设，删卡自动连带全删；支持 TauriTavern 无损导入 .charx）。
+                </div>
+                <div class="stcap-btn-row">
+                  <button type="button" class="stcap-trigger-btn" id="stcap-open-export">📤 打包单卡导出</button>
+                  <button type="button" class="stcap-trigger-btn" id="stcap-open-import">📥 导入单卡</button>
+                  <button type="button" class="stcap-trigger-btn" id="stcap-open-clean">🧹 前缀残留清理</button>
+                </div>
               </div>
             </div>
           </div>
