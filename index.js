@@ -1,5 +1,6 @@
 // ============================================================================
-// ST-Capsule-Packer v2.2.4 — All-in-One Card Native Multi-Worldbook & Preset
+// ST-Capsule-Packer v2.3.0 — All-in-One Card Native Multi-Worldbook, Preset
+// & Cross-Version Chat Migration Suite
 // - Embeds multi-worldbooks (1 primary + N extraBooks), bound OpenAI preset,
 //   and scoped regexes directly inside a SINGLE Character Card (.charx / .png)
 //   via card.data.extensions.st_capsule_manifest + st_capsule_bundle
@@ -20,13 +21,14 @@
 // ============================================================================
 
 const EXT_ID = 'st-capsule-packer';
-const EXT_VERSION = '2.2.4';
+const EXT_VERSION = '2.3.0';
 const BUNDLE_SPEC = 'st_card_bundle_v2';
 const BUNDLE_PREFIX_MAGIC = 'STBND2:GZIP:';
 const LEGACY_CAP_MAGIC_GZIP = 'STCAP1:GZIP:';
 const LEGACY_CAP_MAGIC_RAW = 'STCAP1:RAW:';
 const LS_LAST_NORMAL_PRESET = 'stcap_v2_last_normal_preset';
 const LS_CHAR_PRESET_MAP = 'stcap_v2_char_preset_map';
+const LS_MIGRATED_CHAT_INDEX = 'stcap_v2_migrated_chat_index';
 // Minimal 1x1 transparent PNG fallback when a .charx archive contains no icon
 const FALLBACK_1X1_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 
@@ -339,6 +341,191 @@ dialog.stcap-dialog::backdrop {
     font-weight: 600;
     cursor: pointer;
     text-align: center;
+}
+.stcap-mig-grid {
+    display: grid !important;
+    grid-template-columns: 1fr auto 1fr !important;
+    gap: 8px !important;
+    align-items: center !important;
+}
+@media (max-width: 640px) {
+    .stcap-mig-grid {
+        grid-template-columns: 1fr !important;
+    }
+    .stcap-mig-swap {
+        justify-self: center !important;
+        transform: rotate(90deg) !important;
+    }
+    .stcap-tab {
+        padding: 8px 9px !important;
+        font-size: 12px !important;
+    }
+}
+.stcap-mig-card-box {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 6px !important;
+    padding: 10px !important;
+    border-radius: 9px !important;
+    background: rgba(15, 23, 42, 0.8) !important;
+    border: 1px solid rgba(148, 163, 184, 0.22) !important;
+    min-width: 0 !important;
+}
+.stcap-mig-card-head {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    min-width: 0 !important;
+}
+.stcap-mig-avatar {
+    width: 34px !important;
+    height: 34px !important;
+    border-radius: 7px !important;
+    object-fit: cover !important;
+    border: 1px solid rgba(192, 132, 252, 0.45) !important;
+    flex-shrink: 0 !important;
+    background: #0b0c10 !important;
+}
+.stcap-mig-select {
+    width: 100% !important;
+    box-sizing: border-box !important;
+    padding: 7px 9px !important;
+    border-radius: 7px !important;
+    border: 1px solid rgba(148, 163, 184, 0.3) !important;
+    background: rgba(10, 12, 22, 0.96) !important;
+    color: #f8fafc !important;
+    font-size: 12px !important;
+}
+.stcap-mig-swap {
+    width: 34px !important;
+    height: 34px !important;
+    border-radius: 999px !important;
+    border: 1px solid rgba(192, 132, 252, 0.45) !important;
+    background: rgba(88, 28, 135, 0.32) !important;
+    color: #f3e8ff !important;
+    font-size: 15px !important;
+    cursor: pointer !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex-shrink: 0 !important;
+}
+.stcap-mig-list {
+    max-height: 260px !important;
+    overflow-y: auto !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 5px !important;
+}
+.stcap-mig-row {
+    display: flex !important;
+    align-items: flex-start !important;
+    gap: 8px !important;
+    padding: 8px 9px !important;
+    border-radius: 8px !important;
+    background: rgba(255, 255, 255, 0.035) !important;
+    border: 1px solid rgba(148, 163, 184, 0.12) !important;
+    cursor: pointer !important;
+}
+.stcap-mig-row.is-branch {
+    margin-left: 14px !important;
+    border-left: 2px solid rgba(192, 132, 252, 0.45) !important;
+}
+.stcap-mig-row.is-migrated {
+    opacity: 0.62 !important;
+}
+.stcap-mig-row input[type="checkbox"] {
+    width: 16px !important;
+    height: 16px !important;
+    margin: 2px 0 0 !important;
+    accent-color: #a855f7 !important;
+    flex-shrink: 0 !important;
+}
+.stcap-mig-info {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 3px !important;
+}
+.stcap-mig-top {
+    display: flex !important;
+    align-items: center !important;
+    flex-wrap: wrap !important;
+    gap: 5px !important;
+}
+.stcap-mig-title {
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    color: #f1f5f9 !important;
+    word-break: break-all !important;
+}
+.stcap-mig-preview {
+    font-size: 11px !important;
+    color: #94a3b8 !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+}
+.stcap-mig-pill {
+    font-size: 10px !important;
+    font-weight: 700 !important;
+    padding: 1px 6px !important;
+    border-radius: 999px !important;
+    white-space: nowrap !important;
+}
+.stcap-mig-pill.main { background: rgba(56, 189, 248, 0.16) !important; color: #7dd3fc !important; border: 1px solid rgba(56, 189, 248, 0.35) !important; }
+.stcap-mig-pill.branch { background: rgba(192, 132, 252, 0.16) !important; color: #e9d5ff !important; border: 1px solid rgba(192, 132, 252, 0.38) !important; }
+.stcap-mig-pill.ckpt { background: rgba(250, 204, 21, 0.15) !important; color: #fde047 !important; border: 1px solid rgba(250, 204, 21, 0.38) !important; }
+.stcap-mig-pill.done { background: rgba(34, 197, 94, 0.15) !important; color: #86efac !important; border: 1px solid rgba(34, 197, 94, 0.38) !important; }
+.stcap-mig-pill.empty { background: rgba(148, 163, 184, 0.14) !important; color: #cbd5e1 !important; border: 1px solid rgba(148, 163, 184, 0.28) !important; }
+.stcap-details {
+    background: rgba(15, 23, 42, 0.72) !important;
+    border: 1px solid rgba(148, 163, 184, 0.2) !important;
+    border-radius: 9px !important;
+    padding: 8px 11px !important;
+}
+.stcap-details > summary {
+    cursor: pointer !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    color: #cbd5e1 !important;
+    user-select: none !important;
+}
+.stcap-details-body {
+    margin-top: 9px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+    font-size: 12px !important;
+    color: #cbd5e1 !important;
+}
+.stcap-hint-banner {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+    padding: 10px 12px !important;
+    border-radius: 9px !important;
+    background: rgba(37, 99, 235, 0.16) !important;
+    border: 1px solid rgba(96, 165, 250, 0.45) !important;
+    color: #dbeafe !important;
+    font-size: 12px !important;
+    margin-top: 8px !important;
+}
+.stcap-warn-banner {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+    padding: 8px 10px !important;
+    border-radius: 8px !important;
+    background: rgba(250, 204, 21, 0.12) !important;
+    border: 1px solid rgba(250, 204, 21, 0.38) !important;
+    color: #fef08a !important;
+    font-size: 12px !important;
 }
 `;
 
@@ -1721,6 +1908,11 @@ function getPackerConfig(extSettings) {
     if (!extSettings.st_capsule_packer.unpacked_chat_bundles || typeof extSettings.st_capsule_packer.unpacked_chat_bundles !== 'object') {
         extSettings.st_capsule_packer.unpacked_chat_bundles = {};
     }
+    if (!extSettings.st_capsule_packer.migrated_chat_index || typeof extSettings.st_capsule_packer.migrated_chat_index !== 'object') {
+        let lsMig = {};
+        try { lsMig = JSON.parse(localStorage.getItem(LS_MIGRATED_CHAT_INDEX) || '{}') || {}; } catch {}
+        extSettings.st_capsule_packer.migrated_chat_index = lsMig;
+    }
     return extSettings.st_capsule_packer;
 }
 
@@ -2334,6 +2526,499 @@ async function handleCharacterDeletedEvent(payload) {
 }
 
 // ============================================================================
+// 5.5. Cross-Version Chat Migration & Adaptation Engine
+// ============================================================================
+const LUKER_MIGRATE_MAIN_MAX_BYTES = 100;   // <= 100B leaves 28B headroom for future Branch/Checkpoint
+const LUKER_MIGRATE_BRANCH_MAX_BYTES = 112; // <= 112B for chats already carrying Branch/Checkpoint suffix
+
+function getCharacterSeriesKey(rawName) {
+    let base = stripAnyBundleAffixes(rawName || '');
+    base = stripEmojiModifiers(base)
+        .replace(/^[⭐️⭐★☆✦✧◆◇•\s]+/u, '')
+        .replace(/\uFE0F/gu, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    return base;
+}
+
+function extractReadableChatPreview(rawMes) {
+    let s = String(rawMes || '');
+    if (!s || s === '[The chat is empty]') return '（暂无正文内容）';
+    // Strip HTML comments (e.g. [IDE_AST_TRACE]), <style>/<script> blocks, FastIO IDE headers, and tags
+    s = s
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/^\[(?:FastIO Node|Output Channel|Antigravity IDE Viewport)[^\]]*\]\s*/gmi, '')
+        .replace(/<\/?(?:content|hidden|think|thinking|details|summary|div|span|p|br|button|b|i|em|strong|small|h[1-6])[^>]*>/gi, ' ')
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!s) return '（仅含标签/图片内容）';
+    return s.length > 72 ? `${s.slice(0, 72)}…` : s;
+}
+
+function parseChatTreeMeta(fileId) {
+    const id = String(fileId || '').replace(/\.jsonl$/i, '').trim();
+    const branchMatch = id.match(/^(.*?)(\s+-\s+Branch\s+#\d+)$/i);
+    const ckptMatch = id.match(/^(.*?)(\s+-\s+Checkpoint\s+#\d+)$/i);
+    const tsMatch = id.match(/(\d{4}-\d{2}-\d{2}@\d{2}h\d{2}m\d{2}s(?:\d+ms)?)/);
+    let kind = 'main';
+    let badgeLabel = '主线';
+    let parentStem = '';
+    let tailTag = '';
+    if (branchMatch) {
+        kind = 'branch';
+        badgeLabel = branchMatch[2].replace(/^\s*-\s*/, '');
+        parentStem = branchMatch[1];
+        tailTag = branchMatch[2];
+    } else if (ckptMatch) {
+        kind = 'ckpt';
+        badgeLabel = ckptMatch[2].replace(/^\s*-\s*/, '');
+        parentStem = ckptMatch[1];
+        tailTag = ckptMatch[2];
+    }
+    const shortLabel = tsMatch
+        ? `${tsMatch[1].replace('@', ' ').replace(/s\d+ms$/, 's')}${tailTag}`
+        : (stripAnyBundleAffixes(id) || id);
+    return { id, kind, badgeLabel, parentStem, tailTag, shortLabel };
+}
+
+function formatChatTimeShort(isoOrMs) {
+    if (!isoOrMs) return '';
+    const d = new Date(isoOrMs);
+    if (Number.isNaN(d.getTime())) return '';
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    return `${mm}-${dd} ${hh}:${mi}`;
+}
+
+function allocateMigratedChatId(srcFileId, sourceChar, targetChar, usedTargetIds) {
+    const cleanSrc = String(srcFileId || '').replace(/\.jsonl$/i, '').trim() || 'chat';
+    const srcName = String(sourceChar?.name || '');
+    const tgtName = String(targetChar?.name || '');
+    const srcPfx = sourceChar?.data?.extensions?.st_capsule_manifest?.prefix || extractLeadingPrefix(srcName) || '';
+    const tgtPfx = targetChar?.data?.extensions?.st_capsule_manifest?.prefix || extractLeadingPrefix(tgtName) || '';
+    const meta = parseChatTreeMeta(cleanSrc);
+    const maxBudget = meta.kind === 'main' ? LUKER_MIGRATE_MAIN_MAX_BYTES : LUKER_MIGRATE_BRANCH_MAX_BYTES;
+
+    let candidate = cleanSrc;
+    if (srcName && tgtName && cleanSrc.startsWith(srcName)) {
+        candidate = tgtName + cleanSrc.slice(srcName.length);
+    } else if (srcPfx && tgtPfx && cleanSrc.startsWith(srcPfx)) {
+        candidate = tgtPfx + cleanSrc.slice(srcPfx.length);
+    }
+
+    // Preserve readable timestamp + branch/checkpoint tail when compacting for Luker 128B safety
+    const fitWithTail = (rawCandidate, suffix = '') => {
+        const withSuffix = `${rawCandidate}${suffix}`;
+        if (utf8ByteLength(withSuffix) <= maxBudget) return withSuffix;
+        const tailMatch = rawCandidate.match(/(\s*-\s*\d{4}-\d{2}-\d{2}@\d{2}h\d{2}m\d{2}s(?:\d+ms)?(?:\s+-\s+(?:Checkpoint|Branch)\s+#\d+)*)$/i)
+            || rawCandidate.match(/(\s+-\s+(?:Checkpoint|Branch)\s+#\d+)+$/i);
+        const tail = tailMatch ? tailMatch[0] : '';
+        const head = tail ? rawCandidate.slice(0, rawCandidate.length - tail.length) : rawCandidate;
+        const pfx = tgtPfx || '[M]';
+        const suffixBytes = utf8ByteLength(suffix);
+        const tailBytes = utf8ByteLength(tail);
+        if (tail && utf8ByteLength(pfx) + tailBytes + suffixBytes <= maxBudget) {
+            const headBudget = maxBudget - tailBytes - suffixBytes;
+            const compactHead = truncateUtf8ByGrapheme(stripEmojiModifiers(head), headBudget) || pfx;
+            const joined = `${compactHead}${tail}${suffix}`;
+            if (utf8ByteLength(joined) <= LUKER_REPO_MAX_BYTES) return joined;
+        }
+        const totalCap = Math.max(8, maxBudget - suffixBytes);
+        const fallbackHead = truncateUtf8ByGrapheme(stripEmojiModifiers(rawCandidate), totalCap) || `${pfx}chat`;
+        return `${fallbackHead}${suffix}`;
+    };
+
+    const first = fitWithTail(candidate, '');
+    if (utf8ByteLength(first) <= LUKER_REPO_MAX_BYTES && !usedTargetIds.has(first)) {
+        usedTargetIds.add(first);
+        return first;
+    }
+    for (let i = 2; i <= 500; i++) {
+        const next = fitWithTail(candidate, `_m${i}`);
+        if (utf8ByteLength(next) <= LUKER_REPO_MAX_BYTES && !usedTargetIds.has(next)) {
+            usedTargetIds.add(next);
+            return next;
+        }
+    }
+    return shortenChatIdForLuker(candidate, tgtPfx || '[M]', usedTargetIds, LUKER_SAFE_CHAT_ID_BYTES);
+}
+
+function recordMigratedChat(extSettings, { targetAvatar, srcAvatar, srcFileId, dstFileId }) {
+    try {
+        const cfg = getPackerConfig(extSettings);
+        const idx = cfg.migrated_chat_index;
+        if (!Array.isArray(idx[targetAvatar])) idx[targetAvatar] = [];
+        const existing = idx[targetAvatar].find(r => r && r.srcAvatar === srcAvatar && r.srcFileId === srcFileId);
+        const now = new Date().toISOString();
+        if (existing) {
+            existing.dstFileId = dstFileId;
+            existing.migratedAt = now;
+        } else {
+            idx[targetAvatar].push({ srcAvatar, srcFileId, dstFileId, migratedAt: now });
+        }
+        try { localStorage.setItem(LS_MIGRATED_CHAT_INDEX, JSON.stringify(idx)); } catch {}
+    } catch {}
+}
+
+function getMigratedMapForPair(extSettings, srcAvatar, targetAvatar, targetExistingIds) {
+    const map = new Map(); // srcFileId -> dstFileId (only if dst still exists on target)
+    try {
+        const cfg = getPackerConfig(extSettings);
+        const list = cfg.migrated_chat_index?.[targetAvatar];
+        if (Array.isArray(list)) {
+            for (const r of list) {
+                if (!r || r.srcAvatar !== srcAvatar || !r.srcFileId || !r.dstFileId) continue;
+                if (!targetExistingIds || targetExistingIds.has(r.dstFileId)) {
+                    map.set(r.srcFileId, r.dstFileId);
+                }
+            }
+        }
+    } catch {}
+    return map;
+}
+
+function renameVariablesDeep(obj, renameMap) {
+    if (!obj || typeof obj !== 'object' || !renameMap || typeof renameMap !== 'object') return obj;
+    if (Array.isArray(obj)) return obj.map(item => renameVariablesDeep(item, renameMap));
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+        const nextKey = Object.prototype.hasOwnProperty.call(renameMap, k) ? renameMap[k] : k;
+        out[nextKey] = renameVariablesDeep(v, renameMap);
+    }
+    return out;
+}
+
+function applyTextReplacements(str, rules) {
+    if (typeof str !== 'string' || !Array.isArray(rules) || rules.length === 0) return str;
+    let out = str;
+    for (const rule of rules) {
+        if (!rule || typeof rule.find !== 'string' || !rule.find) continue;
+        const repl = typeof rule.replace === 'string' ? rule.replace : '';
+        try {
+            if (rule.isRegex) {
+                out = out.replace(new RegExp(rule.find, rule.flags || 'g'), repl);
+            } else {
+                out = out.split(rule.find).join(repl);
+            }
+        } catch {}
+    }
+    return out;
+}
+
+function getTargetGreetingsList(targetChar) {
+    const list = [];
+    const first = targetChar?.data?.first_mes ?? targetChar?.first_mes ?? '';
+    list.push({ index: 0, label: `开场白 #0 (默认): ${extractReadableChatPreview(first).slice(0, 32)}`, text: String(first || '') });
+    const alts = Array.isArray(targetChar?.data?.alternate_greetings) ? targetChar.data.alternate_greetings : [];
+    alts.forEach((txt, i) => {
+        list.push({ index: i + 1, label: `备用开场白 #${i + 1}: ${extractReadableChatPreview(txt).slice(0, 32)}`, text: String(txt || '') });
+    });
+    return list;
+}
+
+function adaptChatMessagesForTarget(rawMessages, {
+    sourceChar,
+    targetChar,
+    sourceFileId,
+    renameAssistant = true,
+    clearTimedWorldInfo = true,
+    greetingMode = 'keep',
+    greetingIndex = 0,
+    chatIdMap = null,
+} = {}) {
+    if (!Array.isArray(rawMessages) || rawMessages.length === 0) return [];
+    const messages = JSON.parse(JSON.stringify(rawMessages));
+    const srcName = String(sourceChar?.name || '');
+    const srcAvatar = String(sourceChar?.avatar || '');
+    const tgtName = String(targetChar?.name || '');
+    const tgtAvatar = String(targetChar?.avatar || '');
+    const migRules = targetChar?.data?.extensions?.st_capsule_manifest?.migration_rules || null;
+    const varRenames = migRules?.variable_renames && typeof migRules.variable_renames === 'object' ? migRules.variable_renames : null;
+    const textRepls = Array.isArray(migRules?.text_replacements) ? migRules.text_replacements : null;
+
+    // 1. Adapt header metadata (messages[0])
+    const header = messages[0];
+    if (header && typeof header === 'object') {
+        if (renameAssistant && tgtName) {
+            if (header.character_name && header.character_name !== 'unused') {
+                header.character_name = tgtName;
+            }
+        }
+        if (!header.chat_metadata || typeof header.chat_metadata !== 'object') {
+            header.chat_metadata = {};
+        }
+        if (clearTimedWorldInfo) {
+            header.chat_metadata.timedWorldInfo = { sticky: {}, cooldown: {} };
+        }
+        if (varRenames && header.chat_metadata.variables) {
+            header.chat_metadata.variables = renameVariablesDeep(header.chat_metadata.variables, varRenames);
+        }
+        header.chat_metadata.stcap_migrated_from = {
+            source_avatar: srcAvatar,
+            source_name: srcName,
+            source_file_id: sourceFileId,
+            target_avatar: tgtAvatar,
+            migrated_at: new Date().toISOString(),
+        };
+    }
+
+    // 2. Adapt Floor 0 greeting if requested
+    if (greetingMode !== 'keep' && messages.length > 1) {
+        const floor0 = messages[1];
+        if (floor0 && typeof floor0 === 'object' && !floor0.is_user && !floor0.is_system) {
+            const greetings = getTargetGreetingsList(targetChar);
+            const picked = greetings[greetingIndex] || greetings[0];
+            if (picked && picked.text) {
+                if (greetingMode === 'replace_with_target') {
+                    floor0.mes = picked.text;
+                    if (Array.isArray(floor0.swipes) && floor0.swipes.length > 0) {
+                        const sid = Number.isInteger(floor0.swipe_id) && floor0.swipe_id >= 0 && floor0.swipe_id < floor0.swipes.length ? floor0.swipe_id : 0;
+                        floor0.swipes[sid] = picked.text;
+                    }
+                } else if (greetingMode === 'append_target_swipe') {
+                    if (!Array.isArray(floor0.swipes) || floor0.swipes.length === 0) {
+                        floor0.swipes = [String(floor0.mes || '')];
+                        floor0.swipe_id = 0;
+                    }
+                    if (!floor0.swipes.includes(picked.text)) {
+                        floor0.swipes.push(picked.text);
+                        if (Array.isArray(floor0.swipe_info)) {
+                            floor0.swipe_info.push({ send_date: new Date().toISOString(), gen_started: null, gen_finished: null, extra: {} });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Adapt every message floor
+    for (let i = 1; i < messages.length; i++) {
+        const m = messages[i];
+        if (!m || typeof m !== 'object') continue;
+        if (!m.is_user && !m.is_system) {
+            if (renameAssistant && tgtName) {
+                m.name = tgtName;
+            }
+            if (m.force_avatar && srcAvatar && String(m.force_avatar).includes(srcAvatar)) {
+                delete m.force_avatar;
+            }
+        }
+        if (varRenames) {
+            if (m.variables) m.variables = renameVariablesDeep(m.variables, varRenames);
+            if (m.extra?.variables) m.extra.variables = renameVariablesDeep(m.extra.variables, varRenames);
+        }
+        if (textRepls) {
+            if (typeof m.mes === 'string') m.mes = applyTextReplacements(m.mes, textRepls);
+            if (Array.isArray(m.swipes)) {
+                m.swipes = m.swipes.map(sw => typeof sw === 'string' ? applyTextReplacements(sw, textRepls) : sw);
+            }
+        }
+    }
+
+    // 4. Remap branch / checkpoint / main_chat references
+    return chatIdMap ? remapChatReferences(messages, chatIdMap) : messages;
+}
+
+async function fetchCharacterChatList(avatar) {
+    if (!avatar) return [];
+    try {
+        const resp = await apiPost('/api/characters/chats', { avatar_url: avatar });
+        const arr = Array.isArray(resp) ? resp : Object.values(resp || {});
+        return arr
+            .filter(c => c && (c.file_id || c.file_name))
+            .map(c => {
+                const fileId = String(c.file_id || c.file_name || '').replace(/\.jsonl$/i, '').trim();
+                const meta = parseChatTreeMeta(fileId);
+                return {
+                    file_id: fileId,
+                    file_name: c.file_name || `${fileId}.jsonl`,
+                    file_size: c.file_size || '',
+                    chat_items: Number(c.chat_items ?? 0),
+                    mes: c.mes || '',
+                    preview: extractReadableChatPreview(c.mes),
+                    last_mes: c.last_mes || '',
+                    sort_time: Number(c.sort_time || 0) || (c.last_mes ? Date.parse(c.last_mes) || 0 : 0),
+                    ...meta,
+                };
+            })
+            .sort((a, b) => (b.sort_time || 0) - (a.sort_time || 0));
+    } catch (err) {
+        console.warn(`[ST-Capsule v2] Failed to list chats for ${avatar}:`, err);
+        return [];
+    }
+}
+
+async function findSameSeriesOldCardsWithChats(targetChar) {
+    if (!targetChar?.avatar) return [];
+    const targetKey = getCharacterSeriesKey(targetChar.name);
+    if (!targetKey) return [];
+    const chars = getCtx().characters || [];
+    const candidates = chars.filter(c =>
+        c && c.avatar && c.avatar !== targetChar.avatar &&
+        getCharacterSeriesKey(c.name) === targetKey,
+    );
+    if (candidates.length === 0) return [];
+
+    const results = [];
+    for (const c of candidates) {
+        const chats = await fetchCharacterChatList(c.avatar);
+        const nonEmptyChats = chats.filter(x => x.chat_items > 1);
+        if (chats.length > 0) {
+            results.push({
+                char: c,
+                totalChats: chats.length,
+                realChats: nonEmptyChats.length,
+                latestTime: chats[0]?.sort_time || 0,
+            });
+        }
+    }
+    // Prefer cards with real (>1 floor) chats and most recent activity
+    results.sort((a, b) => (b.realChats - a.realChats) || (b.latestTime - a.latestTime) || (b.totalChats - a.totalChats));
+    return results;
+}
+
+async function migrateChatsBetweenCharacters({
+    sourceChar,
+    targetChar,
+    selectedChatIds,
+    options = {},
+    onProgress = () => {},
+} = {}) {
+    const ctx = getCtx();
+    const { extMod, scriptMod } = await getHostMods();
+    const extension_settings = extMod.extension_settings || ctx.extensionSettings || {};
+    const {
+        renameAssistant = true,
+        clearTimedWorldInfo = true,
+        greetingMode = 'keep',
+        greetingIndex = 0,
+        conflictMode = 'skip', // 'skip' | 'copy'
+    } = options;
+
+    if (!sourceChar?.avatar || !targetChar?.avatar) {
+        throw new Error('请先选择有效的源角色卡与目标角色卡');
+    }
+    if (sourceChar.avatar === targetChar.avatar) {
+        throw new Error('源角色卡与目标角色卡不能相同');
+    }
+    const idsToProcess = [...new Set((selectedChatIds || []).filter(Boolean))];
+    if (idsToProcess.length === 0) {
+        throw new Error('请至少勾选一条要迁移的聊天记录');
+    }
+
+    // Ensure target character is unshallowed so greetings & manifest.migration_rules are available
+    const tgtIdx = (ctx.characters || []).findIndex(c => c?.avatar === targetChar.avatar);
+    let fullTarget = targetChar;
+    if (tgtIdx >= 0) {
+        const resolved = await resolveFullCharacter(tgtIdx, { avatarHint: targetChar.avatar });
+        if (resolved?.charObj) fullTarget = resolved.charObj;
+    }
+
+    onProgress('正在核对目标角色卡现有聊天列表...');
+    const targetChatsBefore = await fetchCharacterChatList(fullTarget.avatar);
+    const usedTargetIds = new Set(targetChatsBefore.map(c => c.file_id));
+    const alreadyMigMap = getMigratedMapForPair(extension_settings, sourceChar.avatar, fullTarget.avatar, usedTargetIds);
+
+    // Pass 1: Plan unified chatIdMap (so parent/branch links stay 100% consistent!)
+    const chatIdMap = new Map();
+    const plan = [];
+    // Include previously migrated items in chatIdMap so newly migrated child branches still link to them
+    for (const [oldId, existDstId] of alreadyMigMap.entries()) {
+        chatIdMap.set(oldId, existDstId);
+    }
+
+    for (const srcId of idsToProcess) {
+        const existingDst = alreadyMigMap.get(srcId);
+        if (conflictMode === 'skip' && existingDst && usedTargetIds.has(existingDst)) {
+            chatIdMap.set(srcId, existingDst);
+            plan.push({ srcId, dstId: existingDst, action: 'skip' });
+            continue;
+        }
+        const dstId = allocateMigratedChatId(srcId, sourceChar, fullTarget, usedTargetIds);
+        chatIdMap.set(srcId, dstId);
+        plan.push({ srcId, dstId, action: 'write' });
+    }
+
+    const toWrite = plan.filter(p => p.action === 'write');
+    const skippedCount = plan.length - toWrite.length;
+    const writtenIds = [];
+    const failedItems = [];
+
+    // Pass 2 & 3: Read, adapt, and write each chat
+    for (let i = 0; i < toWrite.length; i++) {
+        const item = toWrite[i];
+        onProgress(`正在读取并适配 (${i + 1}/${toWrite.length})：${parseChatTreeMeta(item.srcId).shortLabel}`);
+        try {
+            const rawMessages = await apiPost('/api/chats/get', {
+                ch_name: sourceChar.name,
+                file_name: item.srcId,
+                avatar_url: sourceChar.avatar,
+            });
+            if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
+                throw new Error('源聊天内容为空或读取失败');
+            }
+            const adapted = adaptChatMessagesForTarget(rawMessages, {
+                sourceChar,
+                targetChar: fullTarget,
+                sourceFileId: item.srcId,
+                renameAssistant,
+                clearTimedWorldInfo,
+                greetingMode,
+                greetingIndex,
+                chatIdMap,
+            });
+            await apiPost('/api/chats/save', {
+                ch_name: fullTarget.name,
+                file_name: item.dstId,
+                chat: adapted,
+                avatar_url: fullTarget.avatar,
+                force: true,
+            });
+            recordMigratedChat(extension_settings, {
+                targetAvatar: fullTarget.avatar,
+                srcAvatar: sourceChar.avatar,
+                srcFileId: item.srcId,
+                dstFileId: item.dstId,
+            });
+            writtenIds.push(item.dstId);
+        } catch (err) {
+            console.warn(`[ST-Capsule v2] Chat migrate failed (${item.srcId}):`, err);
+            failedItems.push({ srcId: item.srcId, error: err?.message || String(err) });
+        }
+    }
+
+    // Persist migration index
+    if (writtenIds.length > 0) {
+        await saveSettingsNow(scriptMod, ctx);
+    }
+
+    // Pass 4: Read-back verification on target
+    let verifiedCount = 0;
+    if (writtenIds.length > 0) {
+        onProgress('正在对目标角色卡执行写入回读校验...');
+        const targetChatsAfter = await fetchCharacterChatList(fullTarget.avatar);
+        const afterSet = new Set(targetChatsAfter.map(c => c.file_id));
+        verifiedCount = writtenIds.filter(id => afterSet.has(id)).length;
+    }
+
+    return {
+        ok: failedItems.length === 0 && verifiedCount === writtenIds.length,
+        writtenCount: writtenIds.length,
+        verifiedCount,
+        skippedCount,
+        failedItems,
+        targetAvatar: fullTarget.avatar,
+        targetName: fullTarget.name,
+    };
+}
+
+// ============================================================================
 // 6. File Saving Bridge (Luker Android SAF Stream + Browser Download)
 // ============================================================================
 async function stageFileOnLocalServer(uint8Bytes, extSuffix) {
@@ -2517,9 +3202,10 @@ function createModalShell(initialTab = 'export') {
           <button type="button" class="stcap-close" title="关闭">✕</button>
         </div>
         <div class="stcap-tabs">
-          <button type="button" class="stcap-tab ${initialTab === 'export' ? 'active' : ''}" data-tab="export">📤 打包单卡导出</button>
-          <button type="button" class="stcap-tab ${initialTab === 'import' ? 'active' : ''}" data-tab="import">📥 导入单卡 / 胶囊</button>
-          <button type="button" class="stcap-tab ${initialTab === 'clean' ? 'active' : ''}" data-tab="clean">🧹 前缀批次清理</button>
+          <button type="button" class="stcap-tab ${initialTab === 'export' ? 'active' : ''}" data-tab="export">📤 导出</button>
+          <button type="button" class="stcap-tab ${initialTab === 'import' ? 'active' : ''}" data-tab="import">📥 导入</button>
+          <button type="button" class="stcap-tab ${initialTab === 'migrate' ? 'active' : ''}" data-tab="migrate">🔄 聊天迁移</button>
+          <button type="button" class="stcap-tab ${initialTab === 'clean' ? 'active' : ''}" data-tab="clean">🧹 清理</button>
         </div>
         <div class="stcap-body" id="stcap-body"></div>
         <div class="stcap-footer" id="stcap-footer"></div>
@@ -2539,20 +3225,25 @@ function createModalShell(initialTab = 'export') {
     return { rootEl, closeModal };
 }
 
-export async function openCapsuleModal(initialTab = 'export') {
+export async function openCapsuleModal(initialTab = 'export', modalOpts = {}) {
     ensureCriticalStyles();
-    const { rootEl } = createModalShell(initialTab);
+    const { rootEl, closeModal } = createModalShell(initialTab);
     const bodyEl = rootEl.querySelector('#stcap-body');
     const footerEl = rootEl.querySelector('#stcap-footer');
 
+    async function switchModalTab(tName, opts = {}) {
+        rootEl.querySelectorAll('.stcap-tab').forEach(t => {
+            t.classList.toggle('active', t.dataset.tab === tName);
+        });
+        if (tName === 'export') await renderExportTab();
+        else if (tName === 'import') renderImportTab();
+        else if (tName === 'migrate') await renderMigrateTab(opts);
+        else await renderCleanTab();
+    }
+
     rootEl.querySelectorAll('.stcap-tab').forEach(tab => {
         tab.addEventListener('click', async () => {
-            rootEl.querySelectorAll('.stcap-tab').forEach(t => t.classList.remove('active'));
-            tab.classList.add('active');
-            const tName = tab.dataset.tab;
-            if (tName === 'export') await renderExportTab();
-            else if (tName === 'import') renderImportTab();
-            else await renderCleanTab();
+            await switchModalTab(tab.dataset.tab);
         });
     });
 
@@ -3107,6 +3798,34 @@ export async function openCapsuleModal(initialTab = 'export') {
                     } else {
                         stEl.textContent = `✅ 导入完成：${rJson.file_name}`;
                     }
+
+                    // Check for same-series older cards with existing chats and offer one-click migration
+                    const importedChar = (getCtx().characters || [])[newChid];
+                    if (importedChar) {
+                        findSameSeriesOldCardsWithChats(importedChar).then(matches => {
+                            if (!matches || matches.length === 0) return;
+                            const topMatch = matches[0];
+                            const totalReal = matches.reduce((sum, m) => sum + (m.realChats || m.totalChats), 0);
+                            const oldHint = rootEl.querySelector('#stcap-imp-mig-hint');
+                            if (oldHint) oldHint.remove();
+                            const banner = document.createElement('div');
+                            banner.id = 'stcap-imp-mig-hint';
+                            banner.className = 'stcap-hint-banner';
+                            banner.innerHTML = `
+                              <div style="flex:1 1 180px;line-height:1.5;">
+                                <b>🔄 发现同系列旧版聊天记录</b>：共 ${matches.length} 张旧卡（如 <b>${escapeHtml(topMatch.char.name)}</b> 有 ${topMatch.totalChats} 条聊天，合计约 ${totalReal} 条有效记录），可无损复制并适配到新版。
+                              </div>
+                              <button type="button" class="stcap-primary-btn" style="padding:7px 12px !important;font-size:12px !important;">前往一键迁移</button>
+                            `;
+                            banner.querySelector('button')?.addEventListener('click', () => {
+                                switchModalTab('migrate', {
+                                    sourceAvatar: topMatch.char.avatar,
+                                    targetAvatar: importedChar.avatar,
+                                });
+                            });
+                            infoBox.appendChild(banner);
+                        }).catch(() => {});
+                    }
                 } else {
                     stEl.textContent = `✅ 角色卡已导入（${rJson.file_name}），点进角色后将自动完成世界书与预设部署`;
                 }
@@ -3210,8 +3929,486 @@ export async function openCapsuleModal(initialTab = 'export') {
         });
     }
 
+    async function renderMigrateTab(opts = {}) {
+        bodyEl.innerHTML = `<div style="padding:20px;text-align:center;color:#94a3b8;">正在读取角色列表与聊天目录...</div>`;
+        footerEl.innerHTML = `<div class="stcap-status">仅复制并适配到目标卡，绝不修改或删除旧卡原记录</div>`;
+
+        const ctx = getCtx();
+        const { extMod } = await getHostMods();
+        const extension_settings = extMod.extension_settings || ctx.extensionSettings || {};
+        const allChars = (ctx.characters || []).filter(c => c && c.avatar);
+
+        if (allChars.length < 2) {
+            bodyEl.innerHTML = `
+              <div class="stcap-section" style="text-align:center;padding:24px;">
+                <div style="font-size:14px;font-weight:700;color:#fde047;">至少需要 2 张角色卡才能执行跨版本聊天迁移</div>
+                <div style="font-size:12px;color:#94a3b8;margin-top:6px;">导入新版角色卡后，即可在此将旧版聊天记录一键复制并适配到新版。</div>
+              </div>
+            `;
+            return;
+        }
+
+        const activeChar = (ctx.characterId !== undefined && ctx.characterId !== null)
+            ? ctx.characters?.[ctx.characterId]
+            : null;
+        let selectedTargetAvatar = opts.targetAvatar && allChars.some(c => c.avatar === opts.targetAvatar)
+            ? opts.targetAvatar
+            : (activeChar?.avatar || allChars[0].avatar);
+
+        const targetCharInit = allChars.find(c => c.avatar === selectedTargetAvatar) || allChars[0];
+        const initSeriesKey = getCharacterSeriesKey(targetCharInit.name);
+        const sameSeriesInit = allChars.filter(c => c.avatar !== selectedTargetAvatar && getCharacterSeriesKey(c.name) === initSeriesKey);
+        const otherCharsInit = allChars.filter(c => c.avatar !== selectedTargetAvatar && getCharacterSeriesKey(c.name) !== initSeriesKey);
+
+        let selectedSourceAvatar = opts.sourceAvatar && allChars.some(c => c.avatar === opts.sourceAvatar && c.avatar !== selectedTargetAvatar)
+            ? opts.sourceAvatar
+            : (sameSeriesInit[0]?.avatar || otherCharsInit[0]?.avatar || '');
+
+        // Quick scan chat counts for same-series candidates so the user immediately sees which old version has chats
+        const seriesCountMap = new Map();
+        if (sameSeriesInit.length > 0 && sameSeriesInit.length <= 20) {
+            await Promise.all(sameSeriesInit.map(async c => {
+                const list = await fetchCharacterChatList(c.avatar);
+                const real = list.filter(x => x.chat_items > 1).length;
+                seriesCountMap.set(c.avatar, { total: list.length, real, latest: list[0]?.sort_time || 0 });
+            }));
+            if (!opts.sourceAvatar) {
+                const sorted = [...sameSeriesInit].sort((a, b) => {
+                    const sa = seriesCountMap.get(a.avatar) || { real: 0, total: 0, latest: 0 };
+                    const sb = seriesCountMap.get(b.avatar) || { real: 0, total: 0, latest: 0 };
+                    return (sb.real - sa.real) || (sb.latest - sa.latest) || (sb.total - sa.total);
+                });
+                if (sorted[0]?.avatar) selectedSourceAvatar = sorted[0].avatar;
+            }
+        }
+
+        bodyEl.innerHTML = `
+          <div class="stcap-mig-grid">
+            <div class="stcap-mig-card-box">
+              <div class="stcap-mig-card-head">
+                <img class="stcap-mig-avatar" id="stcap-mig-src-img" alt="" />
+                <div style="min-width:0;flex:1;">
+                  <div style="font-size:11px;font-weight:700;color:#93c5fd;">源角色卡（从哪复制旧聊天）</div>
+                  <div style="font-size:11px;color:#94a3b8;" id="stcap-mig-src-sub">仅读取，不会改动原记录</div>
+                </div>
+              </div>
+              <select class="stcap-mig-select" id="stcap-mig-src-sel"></select>
+            </div>
+            <button type="button" class="stcap-mig-swap" id="stcap-mig-swap" title="互换源卡与目标卡">⇄</button>
+            <div class="stcap-mig-card-box">
+              <div class="stcap-mig-card-head">
+                <img class="stcap-mig-avatar" id="stcap-mig-tgt-img" alt="" />
+                <div style="min-width:0;flex:1;">
+                  <div style="font-size:11px;font-weight:700;color:#86efac;">目标角色卡（适配写入到新版）</div>
+                  <div style="font-size:11px;color:#94a3b8;" id="stcap-mig-tgt-sub">自动改名、重映射分支链与 128B 防超长</div>
+                </div>
+              </div>
+              <select class="stcap-mig-select" id="stcap-mig-tgt-sel"></select>
+            </div>
+          </div>
+
+          <div class="stcap-section">
+            <div class="stcap-section-head">
+              <div class="stcap-section-title" id="stcap-mig-list-title">💬 选择要复制适配的聊天记录</div>
+              <div class="stcap-mini-actions">
+                <button type="button" class="stcap-mini-btn" id="stcap-mig-sel-new">全选未迁移</button>
+                <button type="button" class="stcap-mini-btn" id="stcap-mig-sel-all">全选</button>
+                <button type="button" class="stcap-mini-btn" id="stcap-mig-sel-none">全不选</button>
+              </div>
+            </div>
+            <input type="text" class="stcap-search" id="stcap-mig-search" placeholder="搜索聊天时间、分支名或正文预览..." />
+            <div id="stcap-mig-branch-warn" style="display:none;"></div>
+            <div class="stcap-mig-list" id="stcap-mig-list"></div>
+          </div>
+
+          <details class="stcap-details" id="stcap-mig-adv">
+            <summary>⚙️ 高级适配选项（默认无需修改）</summary>
+            <div class="stcap-details-body">
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span>第 0 楼开场白处理：</span>
+                <select class="stcap-mig-select" id="stcap-mig-greeting-mode">
+                  <option value="keep" selected>保留旧聊天原第 0 楼开场白（推荐，最稳不割裂剧情）</option>
+                  <option value="append_target_swipe">保留旧开场白，并把新版指定开场白追加为备用 Swipe</option>
+                  <option value="replace_with_target">替换为新版指定开场白</option>
+                </select>
+              </label>
+              <label id="stcap-mig-greeting-idx-wrap" style="display:none;flex-direction:column;gap:4px;">
+                <span>选择新版开场白：</span>
+                <select class="stcap-mig-select" id="stcap-mig-greeting-idx"></select>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span>遇到已迁移过的聊天：</span>
+                <select class="stcap-mig-select" id="stcap-mig-conflict">
+                  <option value="skip" selected>跳过已迁移条目（防重复堆积，推荐）</option>
+                  <option value="copy">另存为新副本（自动加 _m2 序号）</option>
+                </select>
+              </label>
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                <input type="checkbox" id="stcap-mig-rename" checked style="width:16px;height:16px;accent-color:#a855f7;" />
+                <span>自动将旧卡角色名与助手楼层名更新为目标新版卡名</span>
+              </label>
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                <input type="checkbox" id="stcap-mig-clear-twi" checked style="width:16px;height:16px;accent-color:#a855f7;" />
+                <span>清理旧批次世界书的粘性/冷却残留状态（timedWorldInfo）</span>
+              </label>
+            </div>
+          </details>
+
+          <div id="stcap-mig-result"></div>
+        `;
+
+        footerEl.innerHTML = `
+          <div class="stcap-status" id="stcap-mig-status">仅复制，不删旧卡记录</div>
+          <button type="button" class="stcap-primary-btn" id="stcap-mig-go" disabled>🚀 一键复制并适配到新版</button>
+        `;
+
+        const srcSel = bodyEl.querySelector('#stcap-mig-src-sel');
+        const tgtSel = bodyEl.querySelector('#stcap-mig-tgt-sel');
+        const srcImg = bodyEl.querySelector('#stcap-mig-src-img');
+        const tgtImg = bodyEl.querySelector('#stcap-mig-tgt-img');
+        const srcSub = bodyEl.querySelector('#stcap-mig-src-sub');
+        const tgtSub = bodyEl.querySelector('#stcap-mig-tgt-sub');
+        const swapBtn = bodyEl.querySelector('#stcap-mig-swap');
+        const listEl = bodyEl.querySelector('#stcap-mig-list');
+        const listTitleEl = bodyEl.querySelector('#stcap-mig-list-title');
+        const searchEl = bodyEl.querySelector('#stcap-mig-search');
+        const branchWarnEl = bodyEl.querySelector('#stcap-mig-branch-warn');
+        const greetModeSel = bodyEl.querySelector('#stcap-mig-greeting-mode');
+        const greetIdxWrap = bodyEl.querySelector('#stcap-mig-greeting-idx-wrap');
+        const greetIdxSel = bodyEl.querySelector('#stcap-mig-greeting-idx');
+        const conflictSel = bodyEl.querySelector('#stcap-mig-conflict');
+        const renameCb = bodyEl.querySelector('#stcap-mig-rename');
+        const clearTwiCb = bodyEl.querySelector('#stcap-mig-clear-twi');
+        const resultEl = bodyEl.querySelector('#stcap-mig-result');
+        const stEl = footerEl.querySelector('#stcap-mig-status');
+        const goBtn = footerEl.querySelector('#stcap-mig-go');
+
+        let currentChats = []; // enriched source chat list
+        let currentMigratedMap = new Map();
+        let selectedIds = new Set();
+
+        function populateCardSelects() {
+            const curTgt = allChars.find(c => c.avatar === selectedTargetAvatar) || allChars[0];
+            selectedTargetAvatar = curTgt.avatar;
+            const tKey = getCharacterSeriesKey(curTgt.name);
+
+            const sameSeries = allChars.filter(c => c.avatar !== selectedTargetAvatar && getCharacterSeriesKey(c.name) === tKey);
+            const others = allChars.filter(c => c.avatar !== selectedTargetAvatar && getCharacterSeriesKey(c.name) !== tKey);
+
+            // Sort same-series by known chat count desc then name desc
+            sameSeries.sort((a, b) => {
+                const sa = seriesCountMap.get(a.avatar);
+                const sb = seriesCountMap.get(b.avatar);
+                if (sa && sb) return (sb.real - sa.real) || (sb.total - sa.total);
+                return b.name.localeCompare(a.name, 'zh-CN');
+            });
+
+            if (!selectedSourceAvatar || selectedSourceAvatar === selectedTargetAvatar || !allChars.some(c => c.avatar === selectedSourceAvatar)) {
+                selectedSourceAvatar = sameSeries[0]?.avatar || others[0]?.avatar || '';
+            }
+
+            const renderOpt = (c) => {
+                const stat = seriesCountMap.get(c.avatar);
+                const suffix = stat ? ` (${stat.total} 条聊天)` : '';
+                return `<option value="${escapeHtml(c.avatar)}">${escapeHtml(c.name)}${escapeHtml(suffix)}</option>`;
+            };
+
+            let srcHtml = '';
+            if (sameSeries.length > 0) {
+                srcHtml += `<optgroup label="📌 同系列版本（推荐）">${sameSeries.map(renderOpt).join('')}</optgroup>`;
+            }
+            if (others.length > 0) {
+                srcHtml += `<optgroup label="📂 其他角色卡">${others.map(renderOpt).join('')}</optgroup>`;
+            }
+            srcSel.innerHTML = srcHtml;
+            srcSel.value = selectedSourceAvatar;
+
+            // Target selector: put active card & same-series at top
+            const tgtSame = allChars.filter(c => getCharacterSeriesKey(c.name) === tKey);
+            const tgtOthers = allChars.filter(c => getCharacterSeriesKey(c.name) !== tKey);
+            let tgtHtml = '';
+            if (tgtSame.length > 0) {
+                tgtHtml += `<optgroup label="📌 当前/同系列版本">${tgtSame.map(c => `<option value="${escapeHtml(c.avatar)}">${escapeHtml(c.name)}</option>`).join('')}</optgroup>`;
+            }
+            if (tgtOthers.length > 0) {
+                tgtHtml += `<optgroup label="📂 其他角色卡">${tgtOthers.map(c => `<option value="${escapeHtml(c.avatar)}">${escapeHtml(c.name)}</option>`).join('')}</optgroup>`;
+            }
+            tgtSel.innerHTML = tgtHtml;
+            tgtSel.value = selectedTargetAvatar;
+
+            srcImg.src = selectedSourceAvatar ? `/characters/${encodeURIComponent(selectedSourceAvatar)}` : '';
+            tgtImg.src = selectedTargetAvatar ? `/characters/${encodeURIComponent(selectedTargetAvatar)}` : '';
+        }
+
+        function sortChatsWithBranchGrouping(chats) {
+            const byId = new Map(chats.map(c => [c.file_id, c]));
+            const childrenMap = new Map();
+            const roots = [];
+            for (const c of chats) {
+                if (c.parentStem && byId.has(c.parentStem)) {
+                    if (!childrenMap.has(c.parentStem)) childrenMap.set(c.parentStem, []);
+                    childrenMap.get(c.parentStem).push(c);
+                } else {
+                    roots.push(c);
+                }
+            }
+            roots.sort((a, b) => (b.sort_time || 0) - (a.sort_time || 0));
+            const out = [];
+            const visit = (node) => {
+                out.push(node);
+                const kids = childrenMap.get(node.file_id) || [];
+                kids.sort((a, b) => a.file_id.localeCompare(b.file_id));
+                for (const k of kids) visit(k);
+            };
+            for (const r of roots) visit(r);
+            return out;
+        }
+
+        function findMissingLinkedIds() {
+            const idSet = new Set(currentChats.map(c => c.file_id));
+            const missing = new Set();
+            for (const c of currentChats) {
+                if (selectedIds.has(c.file_id) && c.parentStem && idSet.has(c.parentStem) && !selectedIds.has(c.parentStem)) {
+                    missing.add(c.parentStem);
+                }
+                if (c.parentStem && selectedIds.has(c.parentStem) && !selectedIds.has(c.file_id)) {
+                    missing.add(c.file_id);
+                }
+            }
+            return [...missing];
+        }
+
+        function updateSelectionSummary() {
+            const count = selectedIds.size;
+            const missingLinked = findMissingLinkedIds();
+            if (missingLinked.length > 0) {
+                branchWarnEl.style.display = 'flex';
+                branchWarnEl.className = 'stcap-warn-banner';
+                branchWarnEl.innerHTML = `
+                  <span>提示：有 ${missingLinked.length} 条关联的主线或子分支尚未勾选，一起迁移可保持分支树完整。</span>
+                  <button type="button" class="stcap-mini-btn" id="stcap-mig-add-linked" style="border-color:rgba(250,204,21,0.6);color:#fef08a;">补选关联分支</button>
+                `;
+                branchWarnEl.querySelector('#stcap-mig-add-linked')?.addEventListener('click', () => {
+                    for (const id of missingLinked) selectedIds.add(id);
+                    renderChatRows();
+                });
+            } else {
+                branchWarnEl.style.display = 'none';
+            }
+
+            goBtn.disabled = count === 0 || !selectedSourceAvatar || !selectedTargetAvatar || selectedSourceAvatar === selectedTargetAvatar;
+            goBtn.textContent = count > 0
+                ? `🚀 一键复制并适配到新版（已选 ${count} 条）`
+                : '🚀 请先勾选要迁移的聊天记录';
+        }
+
+        function renderChatRows() {
+            const kw = String(searchEl.value || '').trim().toLowerCase();
+            const filtered = currentChats.filter(c => {
+                if (!kw) return true;
+                return c.file_id.toLowerCase().includes(kw)
+                    || c.shortLabel.toLowerCase().includes(kw)
+                    || c.preview.toLowerCase().includes(kw);
+            });
+
+            if (filtered.length === 0) {
+                listEl.innerHTML = `<div style="padding:16px;text-align:center;color:#94a3b8;font-size:12px;">${currentChats.length === 0 ? '该源角色卡当前没有任何聊天记录。' : '没有匹配的聊天记录。'}</div>`;
+                updateSelectionSummary();
+                return;
+            }
+
+            listEl.innerHTML = filtered.map(c => {
+                const isMig = currentMigratedMap.has(c.file_id);
+                const checked = selectedIds.has(c.file_id);
+                const kindClass = c.kind === 'branch' ? 'branch' : (c.kind === 'ckpt' ? 'ckpt' : 'main');
+                const floorText = c.chat_items <= 1 ? '仅开场白' : `${c.chat_items} 楼`;
+                const timeStr = formatChatTimeShort(c.last_mes || c.sort_time);
+                const rowCls = [
+                    'stcap-mig-row',
+                    c.kind !== 'main' ? 'is-branch' : '',
+                    isMig ? 'is-migrated' : '',
+                ].filter(Boolean).join(' ');
+                return `
+                  <label class="${rowCls}" title="${escapeHtml(c.file_id)}">
+                    <input type="checkbox" class="stcap-mig-cb" data-id="${escapeHtml(c.file_id)}" ${checked ? 'checked' : ''} />
+                    <div class="stcap-mig-info">
+                      <div class="stcap-mig-top">
+                        <span class="stcap-mig-pill ${kindClass}">${escapeHtml(c.badgeLabel)}</span>
+                        <span class="stcap-mig-title">${escapeHtml(c.shortLabel)}</span>
+                        <span class="stcap-mig-pill ${c.chat_items <= 1 ? 'empty' : ''}">${escapeHtml(floorText)}</span>
+                        ${timeStr ? `<span class="stcap-item-sub">${escapeHtml(timeStr)}</span>` : ''}
+                        ${isMig ? `<span class="stcap-mig-pill done">已迁移</span>` : ''}
+                      </div>
+                      <div class="stcap-mig-preview">${escapeHtml(c.preview)}</div>
+                    </div>
+                  </label>
+                `;
+            }).join('');
+
+            listEl.querySelectorAll('.stcap-mig-cb').forEach(cb => {
+                cb.addEventListener('change', () => {
+                    const id = cb.dataset.id;
+                    if (cb.checked) selectedIds.add(id);
+                    else selectedIds.delete(id);
+                    updateSelectionSummary();
+                });
+            });
+            updateSelectionSummary();
+        }
+
+        async function refreshTargetGreetings() {
+            const tgtIdx = (getCtx().characters || []).findIndex(c => c?.avatar === selectedTargetAvatar);
+            let tgtObj = allChars.find(c => c.avatar === selectedTargetAvatar);
+            if (tgtIdx >= 0) {
+                const resolved = await resolveFullCharacter(tgtIdx, { avatarHint: selectedTargetAvatar }).catch(() => null);
+                if (resolved?.charObj) tgtObj = resolved.charObj;
+            }
+            const greetings = getTargetGreetingsList(tgtObj);
+            greetIdxSel.innerHTML = greetings.map(g => `<option value="${g.index}">${escapeHtml(g.label)}</option>`).join('');
+        }
+
+        async function loadPairChats() {
+            resultEl.innerHTML = '';
+            listEl.innerHTML = `<div style="padding:16px;text-align:center;color:#94a3b8;font-size:12px;">正在加载聊天列表...</div>`;
+            goBtn.disabled = true;
+
+            const srcChar = allChars.find(c => c.avatar === selectedSourceAvatar);
+            const tgtChar = allChars.find(c => c.avatar === selectedTargetAvatar);
+            if (!srcChar || !tgtChar) return;
+
+            const [srcChats, tgtChats] = await Promise.all([
+                fetchCharacterChatList(srcChar.avatar),
+                fetchCharacterChatList(tgtChar.avatar),
+            ]);
+            seriesCountMap.set(srcChar.avatar, {
+                total: srcChats.length,
+                real: srcChats.filter(x => x.chat_items > 1).length,
+                latest: srcChats[0]?.sort_time || 0,
+            });
+
+            const tgtIdSet = new Set(tgtChats.map(c => c.file_id));
+            currentMigratedMap = getMigratedMapForPair(extension_settings, srcChar.avatar, tgtChar.avatar, tgtIdSet);
+            currentChats = sortChatsWithBranchGrouping(srcChats);
+
+            // Default selection: all chats not yet migrated to target (prioritize >1 floor, fallback to all unmigrated)
+            selectedIds = new Set();
+            const unmigratedReal = currentChats.filter(c => !currentMigratedMap.has(c.file_id) && c.chat_items > 1);
+            const defaultPool = unmigratedReal.length > 0
+                ? unmigratedReal
+                : currentChats.filter(c => !currentMigratedMap.has(c.file_id));
+            for (const c of defaultPool) selectedIds.add(c.file_id);
+
+            const migCount = currentChats.filter(c => currentMigratedMap.has(c.file_id)).length;
+            srcSub.textContent = `共 ${currentChats.length} 条聊天（${currentChats.length - migCount} 条未迁移）`;
+            tgtSub.textContent = `当前已有 ${tgtChats.length} 条聊天（绝不覆盖）`;
+            listTitleEl.textContent = `💬 源卡聊天列表 (${currentChats.length} 条${migCount ? ` · ${migCount} 条已迁移` : ''})`;
+
+            renderChatRows();
+            refreshTargetGreetings();
+        }
+
+        populateCardSelects();
+        await loadPairChats();
+
+        srcSel.addEventListener('change', async () => {
+            selectedSourceAvatar = srcSel.value;
+            srcImg.src = selectedSourceAvatar ? `/characters/${encodeURIComponent(selectedSourceAvatar)}` : '';
+            await loadPairChats();
+        });
+        tgtSel.addEventListener('change', async () => {
+            selectedTargetAvatar = tgtSel.value;
+            populateCardSelects();
+            await loadPairChats();
+        });
+        swapBtn.addEventListener('click', async () => {
+            const oldSrc = selectedSourceAvatar;
+            selectedSourceAvatar = selectedTargetAvatar;
+            selectedTargetAvatar = oldSrc;
+            populateCardSelects();
+            await loadPairChats();
+        });
+        searchEl.addEventListener('input', renderChatRows);
+
+        bodyEl.querySelector('#stcap-mig-sel-new')?.addEventListener('click', () => {
+            selectedIds = new Set(currentChats.filter(c => !currentMigratedMap.has(c.file_id)).map(c => c.file_id));
+            renderChatRows();
+        });
+        bodyEl.querySelector('#stcap-mig-sel-all')?.addEventListener('click', () => {
+            selectedIds = new Set(currentChats.map(c => c.file_id));
+            renderChatRows();
+        });
+        bodyEl.querySelector('#stcap-mig-sel-none')?.addEventListener('click', () => {
+            selectedIds = new Set();
+            renderChatRows();
+        });
+        greetModeSel.addEventListener('change', () => {
+            greetIdxWrap.style.display = greetModeSel.value === 'keep' ? 'none' : 'flex';
+        });
+
+        goBtn.addEventListener('click', async () => {
+            const srcChar = allChars.find(c => c.avatar === selectedSourceAvatar);
+            const tgtChar = allChars.find(c => c.avatar === selectedTargetAvatar);
+            if (!srcChar || !tgtChar || selectedIds.size === 0) return;
+
+            goBtn.disabled = true;
+            resultEl.innerHTML = '';
+            try {
+                const res = await migrateChatsBetweenCharacters({
+                    sourceChar: srcChar,
+                    targetChar: tgtChar,
+                    selectedChatIds: [...selectedIds],
+                    options: {
+                        renameAssistant: Boolean(renameCb.checked),
+                        clearTimedWorldInfo: Boolean(clearTwiCb.checked),
+                        greetingMode: greetModeSel.value,
+                        greetingIndex: Number(greetIdxSel.value || 0),
+                        conflictMode: conflictSel.value,
+                    },
+                    onProgress: (msg) => { stEl.textContent = msg; },
+                });
+
+                const summaryText = `已完成：成功复制并回读校验 ${res.verifiedCount}/${res.writtenCount} 条${res.skippedCount ? `，跳过已迁移 ${res.skippedCount} 条` : ''}${res.failedItems.length ? `，失败 ${res.failedItems.length} 条` : ''}`;
+                stEl.textContent = res.ok ? `✅ ${summaryText}` : `⚠️ ${summaryText}`;
+                if (window.toastr) {
+                    if (res.ok) window.toastr.success(summaryText, '聊天记录迁移完成');
+                    else window.toastr.warning(summaryText, '聊天记录迁移部分完成');
+                }
+
+                await loadPairChats();
+
+                const tgtChid = (getCtx().characters || []).findIndex(c => c?.avatar === tgtChar.avatar);
+                resultEl.innerHTML = `
+                  <div class="stcap-hint-banner" style="background:rgba(22,163,74,0.14) !important;border-color:rgba(74,222,128,0.45) !important;color:#dcfce7 !important;">
+                    <div style="flex:1 1 180px;line-height:1.5;">
+                      <b>${res.ok ? '✅ 迁移适配完成' : '⚠️ 迁移部分完成'}</b>：${escapeHtml(summaryText)}。源旧卡记录保持原样未被删改。
+                    </div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                      ${tgtChid >= 0 ? `<button type="button" class="stcap-primary-btn" id="stcap-mig-open-tgt" style="padding:6px 11px !important;font-size:12px !important;">切换到目标卡查看</button>` : ''}
+                      <button type="button" class="stcap-mini-btn" id="stcap-mig-go-clean" style="padding:6px 10px !important;">🧹 前往批次清理</button>
+                    </div>
+                  </div>
+                `;
+                resultEl.querySelector('#stcap-mig-open-tgt')?.addEventListener('click', async () => {
+                    const liveCtx = getCtx();
+                    if (typeof liveCtx.selectCharacterById === 'function' && tgtChid >= 0) {
+                        closeModal();
+                        await liveCtx.selectCharacterById(tgtChid);
+                    }
+                });
+                resultEl.querySelector('#stcap-mig-go-clean')?.addEventListener('click', () => {
+                    switchModalTab('clean');
+                });
+            } catch (err) {
+                stEl.textContent = `❌ 迁移失败：${err?.message || err}`;
+            } finally {
+                updateSelectionSummary();
+            }
+        });
+    }
+
     if (initialTab === 'export') await renderExportTab();
     else if (initialTab === 'import') renderImportTab();
+    else if (initialTab === 'migrate') await renderMigrateTab(modalOpts);
     else await renderCleanTab();
 }
 
@@ -3240,6 +4437,7 @@ function mountUiControls() {
                 <div class="stcap-btn-row">
                   <button type="button" class="stcap-trigger-btn" id="stcap-open-export">📤 打包单卡导出</button>
                   <button type="button" class="stcap-trigger-btn" id="stcap-open-import">📥 导入单卡</button>
+                  <button type="button" class="stcap-trigger-btn" id="stcap-open-migrate">🔄 聊天迁移</button>
                   <button type="button" class="stcap-trigger-btn" id="stcap-open-clean">🧹 前缀残留清理</button>
                 </div>
               </div>
@@ -3257,7 +4455,7 @@ function mountUiControls() {
         wandItem.tabIndex = 0;
         wandItem.innerHTML = `
           <div class="fa-solid fa-box-archive extensionsMenuExtensionButton"></div>
-          <span>全内置角色卡打包 / 清理 (v${EXT_VERSION})</span>
+          <span>全内置角色卡打包 / 迁移 / 清理 (v${EXT_VERSION})</span>
         `;
         wandMenu.appendChild(wandItem);
     }
@@ -3275,6 +4473,9 @@ function bindGlobalClicksOnce() {
         } else if (t.closest('#stcap-open-import')) {
             e.preventDefault(); e.stopPropagation();
             openCapsuleModal('import');
+        } else if (t.closest('#stcap-open-migrate')) {
+            e.preventDefault(); e.stopPropagation();
+            openCapsuleModal('migrate');
         } else if (t.closest('#stcap-open-clean')) {
             e.preventDefault(); e.stopPropagation();
             openCapsuleModal('clean');
@@ -3334,7 +4535,26 @@ async function bootExtensionV2() {
                     // For shallow newly-imported cards, resolveFullCharacter will inspect full metadata via unshallow / API
                     const { manifest } = await resolveFullCharacter(idx, { avatarHint: ch.avatar });
                     if (manifest?.spec === BUNDLE_SPEC && !installedSessionSignatures.has(ch.avatar)) {
-                        await ensureCardBundleInstalled(idx, { switchPreset: getCtx().characterId === idx, avatarHint: ch.avatar });
+                        const inst = await ensureCardBundleInstalled(idx, { switchPreset: getCtx().characterId === idx, avatarHint: ch.avatar });
+                        if (inst?.ok && window.toastr) {
+                            findSameSeriesOldCardsWithChats(ch).then(matches => {
+                                if (!matches || matches.length === 0) return;
+                                const top = matches[0];
+                                const totalChats = matches.reduce((s, m) => s + m.totalChats, 0);
+                                window.toastr.info(
+                                    `检测到同系列旧版（如 ${top.char.name}）共有 ${totalChats} 条聊天记录，点击此提示可一键复制适配到新版`,
+                                    '🔄 可迁移旧版聊天',
+                                    {
+                                        timeOut: 10000,
+                                        extendedTimeOut: 4000,
+                                        onclick: () => openCapsuleModal('migrate', {
+                                            sourceAvatar: top.char.avatar,
+                                            targetAvatar: ch.avatar,
+                                        }),
+                                    },
+                                );
+                            }).catch(() => {});
+                        }
                     }
                 }
             } finally {
