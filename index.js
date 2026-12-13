@@ -1,5 +1,5 @@
 // ============================================================================
-// ST-Capsule-Packer v2.2.2 — All-in-One Card Native Multi-Worldbook & Preset
+// ST-Capsule-Packer v2.2.3 — All-in-One Card Native Multi-Worldbook & Preset
 // - Embeds multi-worldbooks (1 primary + N extraBooks), bound OpenAI preset,
 //   and scoped regexes directly inside a SINGLE Character Card (.charx / .png)
 //   via card.data.extensions.st_capsule_manifest + st_capsule_bundle
@@ -20,7 +20,7 @@
 // ============================================================================
 
 const EXT_ID = 'st-capsule-packer';
-const EXT_VERSION = '2.2.2';
+const EXT_VERSION = '2.2.3';
 const BUNDLE_SPEC = 'st_card_bundle_v2';
 const BUNDLE_PREFIX_MAGIC = 'STBND2:GZIP:';
 const LEGACY_CAP_MAGIC_GZIP = 'STCAP1:GZIP:';
@@ -1181,7 +1181,35 @@ function buildEmbeddedTavernHelperBootstrapEntry(prefix) {
 
     if (bundle.preset?.name && bundle.preset?.data && pm?.savePreset) {
       try {
+        const allowPresetTH = (pName) => {
+          try {
+            hostWin.localStorage?.setItem(\`AlertRegex_openai_\${pName}\`, 'true');
+            const es = ctx.extensionSettings;
+            if (es) {
+              if (!es.preset_allowed_regex || typeof es.preset_allowed_regex !== 'object') es.preset_allowed_regex = {};
+              if (!Array.isArray(es.preset_allowed_regex.openai)) es.preset_allowed_regex.openai = [];
+              if (!es.preset_allowed_regex.openai.includes(pName)) es.preset_allowed_regex.openai.push(pName);
+            }
+            const applyTH = (root) => {
+              if (!root || typeof root !== 'object') return;
+              if (!root.script || typeof root.script !== 'object') root.script = {};
+              for (const b of ['enabled', 'popuped']) {
+                if (!root.script[b] || typeof root.script[b] !== 'object') root.script[b] = {};
+                if (!Array.isArray(root.script[b].presets)) root.script[b].presets = [];
+                if (!root.script[b].presets.includes(pName)) root.script[b].presets.push(pName);
+              }
+            };
+            const thEl = hostWin.document?.getElementById?.('tavern_helper');
+            const thApp = thEl?.__vue_app__;
+            const pinia = thApp?._context?.provides?.pinia || thApp?.config?.globalProperties?.$pinia;
+            const gs = pinia?._s?.get?.('global_settings');
+            if (gs?.settings) applyTH(gs.settings);
+            if (es?.tavern_helper) applyTH(es.tavern_helper);
+          } catch {}
+        };
+        allowPresetTH(bundle.preset.name);
         await pm.savePreset(bundle.preset.name, bundle.preset.data);
+        allowPresetTH(bundle.preset.name);
         const pv = pm.findPreset(bundle.preset.name);
         if (pv !== undefined && pv !== null) pm.selectPreset(pv);
       } catch (e) {
@@ -1566,7 +1594,80 @@ function isLukerAndroidApp() {
 // ============================================================================
 // 5. Core Lifecycle Engine: Auto-Unpack, Auto-Preset-Switch & Cascade Delete
 // ============================================================================
+function getTavernHelperGlobalSettingsStore(hostWin = window) {
+    try {
+        const el = hostWin?.document?.getElementById?.('tavern_helper');
+        const app = el?.__vue_app__;
+        const pinia = app?._context?.provides?.pinia || app?.config?.globalProperties?.$pinia;
+        return pinia?._s?.get?.('global_settings') || null;
+    } catch {
+        return null;
+    }
+}
+
+function syncTavernHelperScriptLists({ presetName = '', avatar = '', charName = '', extSettings = null, action = 'allow', hostWin = window } = {}) {
+    let changed = false;
+    const ensureList = (root, bucket, key) => {
+        if (!root || typeof root !== 'object') return null;
+        if (!root.script || typeof root.script !== 'object') root.script = {};
+        if (!root.script[bucket] || typeof root.script[bucket] !== 'object') root.script[bucket] = {};
+        if (!Array.isArray(root.script[bucket][key])) root.script[bucket][key] = [];
+        return root.script[bucket][key];
+    };
+    const applyToRoot = (root) => {
+        if (!root || typeof root !== 'object') return;
+        if (presetName) {
+            if (action === 'allow') {
+                const enabledPresets = ensureList(root, 'enabled', 'presets');
+                const popupedPresets = ensureList(root, 'popuped', 'presets');
+                if (enabledPresets && !enabledPresets.includes(presetName)) {
+                    enabledPresets.push(presetName);
+                    changed = true;
+                }
+                if (popupedPresets && !popupedPresets.includes(presetName)) {
+                    popupedPresets.push(presetName);
+                    changed = true;
+                }
+            } else if (action === 'remove') {
+                for (const bucket of ['enabled', 'popuped']) {
+                    const list = root?.script?.[bucket]?.presets;
+                    if (Array.isArray(list)) {
+                        let idx;
+                        while ((idx = list.indexOf(presetName)) >= 0) {
+                            list.splice(idx, 1);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (action === 'allow' && (avatar || charName)) {
+            const popupedChars = ensureList(root, 'popuped', 'characters');
+            if (popupedChars) {
+                for (const id of [avatar, charName].filter(Boolean)) {
+                    if (!popupedChars.includes(id)) {
+                        popupedChars.push(id);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    };
+
+    try {
+        const gs = getTavernHelperGlobalSettingsStore(hostWin);
+        if (gs?.settings) {
+            applyToRoot(gs.settings);
+        }
+        if (extSettings?.tavern_helper) {
+            applyToRoot(extSettings.tavern_helper);
+        }
+    } catch {}
+    return changed;
+}
+
 function suppressEnablementPopupsForCard(charObj, presetName, extSettings) {
+    let changed = false;
     try {
         const avatar = charObj?.avatar;
         const charName = charObj?.name;
@@ -1578,6 +1679,7 @@ function suppressEnablementPopupsForCard(charObj, presetName, extSettings) {
             }
             if (!extSettings.character_allowed_regex.includes(avatar)) {
                 extSettings.character_allowed_regex.push(avatar);
+                changed = true;
             }
         }
         if (presetName) {
@@ -1590,13 +1692,14 @@ function suppressEnablementPopupsForCard(charObj, presetName, extSettings) {
             }
             if (!extSettings.preset_allowed_regex.openai.includes(presetName)) {
                 extSettings.preset_allowed_regex.openai.push(presetName);
+                changed = true;
             }
         }
-        if (charName && extSettings?.tavern_helper?.script?.popuped?.characters) {
-            const pList = extSettings.tavern_helper.script.popuped.characters;
-            if (Array.isArray(pList) && !pList.includes(charName)) pList.push(charName);
+        if (syncTavernHelperScriptLists({ presetName, avatar, charName, extSettings, action: 'allow' })) {
+            changed = true;
         }
     } catch {}
+    return changed;
 }
 
 function isBundlePrefixedName(name) {
@@ -1740,6 +1843,9 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
                 const curPreset = pm.getSelectedPresetName?.() || '';
                 const prevChar = lastVisitedAvatar ? characters.find(c => c.avatar === lastVisitedAvatar) : null;
                 rememberNormalPresetForCard(prevChar, curPreset, extension_settings, ctx.saveSettingsDebounced);
+                if (suppressEnablementPopupsForCard(charObj, manifest.bound_preset.name, extension_settings)) {
+                    ctx.saveSettingsDebounced?.();
+                }
                 switchPresetCleanly(pm, manifest.bound_preset.name);
             }
             return {
@@ -1781,7 +1887,9 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
     const packerCfg = getPackerConfig(extension_settings);
     const chatsComplete = !manifest.has_chats || packerCfg.unpacked_chat_bundles[avatar] === sig;
 
-    suppressEnablementPopupsForCard(charObj, boundPresetName, extension_settings);
+    if (suppressEnablementPopupsForCard(charObj, boundPresetName, extension_settings)) {
+        ctx.saveSettingsDebounced?.();
+    }
 
     if (!forceReinstall && missingBooks.length === 0 && bindingComplete && hasBoundPreset && chatsComplete) {
         installedSessionSignatures.set(avatar, sig);
@@ -1885,6 +1993,7 @@ async function ensureCardBundleInstalled(chid, { forceReinstall = false, switchP
                 rememberNormalPresetForCard(prevChar, curPreset, extension_settings, ctx.saveSettingsDebounced);
                 const pCopy = JSON.parse(JSON.stringify(bundle.preset.data));
                 pCopy.name = bundle.preset.name;
+                suppressEnablementPopupsForCard(charObj, bundle.preset.name, extension_settings);
                 await pm.savePreset(bundle.preset.name, pCopy);
                 suppressEnablementPopupsForCard(charObj, bundle.preset.name, extension_settings);
                 if (shouldSwitchPreset) {
@@ -2157,6 +2266,7 @@ async function deleteBundleAssetsByPrefixOrManifest({ prefix, worldbookNames = [
                 extension_settings.preset_allowed_regex.openai =
                     extension_settings.preset_allowed_regex.openai.filter(x => x !== pName);
             }
+            syncTavernHelperScriptLists({ presetName: pName, extSettings: extension_settings, action: 'remove' });
             localStorage.removeItem(`AlertRegex_openai_${pName}`);
             deletedPresets++;
         } catch (err) {
